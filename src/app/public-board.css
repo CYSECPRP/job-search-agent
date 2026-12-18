@@ -204,6 +204,7 @@
   margin: 16px auto;
 }
 .public-apply > small {
+  display: grid;
   margin-right: auto;
 }
 .public-site .public-back,
@@ -323,10 +324,9 @@
   .public-apply > small {
     width: 100%;
     display: flex;
+    flex-wrap: wrap;
+    gap: 2px 10px;
     justify-content: space-between;
-  }
-  .public-apply > small br {
-    display: none;
   }
   .public-apply .btn {
     padding-inline: 10px;

@@ -101,7 +101,11 @@ function descriptionText(content: string) {
       if (!hidden && /^(?:p|div|ul|ol|h[1-6])$/.test(tag)) parts.push("\n\n");
     },
   });
-  parser.end(content.replaceAll("&lt;", "<").replaceAll("&gt;", ">"));
+  parser.end(
+    content.includes("&lt;")
+      ? content.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")
+      : content,
+  );
   return parts
     .join("")
     .replace(/ *\n[ \n]+/g, "\n\n")

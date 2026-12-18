@@ -284,13 +284,14 @@ function OpeningDetails({
       </div>
       <footer className="public-apply">
         <small>
-          {current.deadline
-            ? `Closes ${dateLabel(current.deadline)}`
-            : current.posted
-              ? `Posted ${dateLabel(current.posted)}`
-              : current.company}
-          <br />
-          Source: Greenhouse
+          <span>
+            {current.deadline
+              ? `Closes ${dateLabel(current.deadline)}`
+              : current.posted
+                ? `Posted ${dateLabel(current.posted)}`
+                : current.company}
+          </span>
+          <span>Source: Greenhouse</span>
         </small>
         <Button icon={ClipboardList} onClick={() => tracker.track(current)}>
           {record?.stage ?? "Track"}

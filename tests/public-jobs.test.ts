@@ -15,7 +15,7 @@ const role = {
   absolute_url: "https://stripe.com/jobs/search?gh_jid=123",
   updated_at: "2025-11-20T00:00:00Z",
   content:
-    "&lt;p&gt;Build Python and SQL reports.&lt;/p&gt;<script>hidden text</script>",
+    "&lt;p&gt;Build Python &amp;amp; SQL reports.&lt;/p&gt;<script>hidden text</script>",
 };
 
 test("public index keeps distinct listed jobs, not raw descriptions, expired rows or redirected destinations", () => {
@@ -84,7 +84,7 @@ test("job details request only the public ID and decline removed or changed dest
   const [job] = (await publicFeed(employers[0], signal)).jobs;
   assert.equal(
     (await publicDetail(job, signal))?.description,
-    "Build Python and SQL reports.",
+    "Build Python & SQL reports.",
   );
   assert.equal(await publicDetail(job, signal), null);
   assert.equal(await publicDetail(job, signal), null);
