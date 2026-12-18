@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 130 84" fill="none">
+  <defs><path id="wave" d="M0 105C3 56 53 102 56 34S108 -24 146 -24"/></defs>
+  <g stroke="#339e79" stroke-width=".85" opacity=".13">
+    <use href="#wave"/><use href="#wave" x="5" y="2"/><use href="#wave" x="10" y="4"/><use href="#wave" x="15" y="6"/><use href="#wave" x="20" y="8"/><use href="#wave" x="25" y="10"/><use href="#wave" x="30" y="12"/><use href="#wave" x="35" y="14"/><use href="#wave" x="40" y="16"/><use href="#wave" x="45" y="18"/><use href="#wave" x="50" y="20"/><use href="#wave" x="55" y="22"/><use href="#wave" x="60" y="24"/><use href="#wave" x="65" y="26"/><use href="#wave" x="70" y="28"/><use href="#wave" x="75" y="30"/><use href="#wave" x="80" y="32"/>
+  </g>
+</svg>
