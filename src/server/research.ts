@@ -3,6 +3,54 @@ import { z } from "zod";
 import { warnings } from "../domain/evaluation.ts";
 import { day, iso, Problem, type Job } from "../domain/workspace.ts";
 import { localMode } from "./store.ts";
+import { publicText } from "./catalog.ts";
+import { publicContacts } from "../domain/report.ts";
+
+export async function publicProjects(user: string) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$/.test(user))
+    throw new Problem("Use a personal GitHub username.");
+  const source = await publicText(
+    `https://api.github.com/users/${user}/repos?type=owner&sort=updated&per_page=50`,
+    1600000,
+    {
+      headers: {
+        Accept: "application/vnd.github+json",
+        "User-Agent": "Rolelane",
+      },
+    },
+  );
+  const project = z.object({
+    name: z.string().regex(/^[\w.-]{1,100}$/),
+    private: z.literal(false),
+    fork: z.literal(false),
+    owner: z.object({ login: z.string(), type: z.literal("User") }),
+    language: z.string().nullish(),
+    description: z.string().nullish(),
+    pushed_at: z.iso.datetime().nullish(),
+  });
+  return z
+    .array(z.unknown())
+    .max(50)
+    .parse(JSON.parse(source))
+    .flatMap((raw) => {
+      const item = project.safeParse(raw);
+      if (
+        !item.success ||
+        item.data.owner.login.toLowerCase() !== user.toLowerCase()
+      )
+        return [];
+      const { name, description, language, pushed_at } = item.data;
+      return [
+        {
+          title: name,
+          url: `https://github.com/${user}/${name}`,
+          summary: (description ?? "").slice(0, 500),
+          language: language ?? "",
+          updated: pushed_at ?? "",
+        },
+      ];
+    });
+}
 
 const companySchema = z.object({
   company: z.string().min(1),
@@ -46,11 +94,38 @@ export function contextFor(job: Job) {
 }
 
 export async function research(job: Job, fetcher = fetch) {
-  const url = researchUrl(job);
-  if (!url)
+  const pages = researchDirectory()
+    .filter((item) => item.company.toLowerCase() === job.company.toLowerCase())
+    .slice(0, 4);
+  if (!pages.length || job.source === "Sample")
     throw new Problem(
       "No approved employer page. Company research is unavailable.",
     );
+  const results = await Promise.allSettled(
+    pages.map((item) => readPage(item.url, fetcher)),
+  );
+  const usable = results.flatMap((result) =>
+    result.status === "fulfilled" ? [result.value] : [],
+  );
+  if (!usable.length)
+    throw new Problem(
+      "No usable official company text was returned. Check the source manually.",
+      502,
+    );
+  return {
+    url: pages[0].url,
+    checked: iso(),
+    pages: usable.map(({ url, excerpts }) => ({ url, excerpts })),
+    unavailable: pages.length - usable.length,
+    excerpts: [...new Set(usable.flatMap((page) => page.excerpts))].slice(
+      0,
+      10,
+    ),
+    contacts: usable.flatMap((page) => page.contacts).slice(0, 15),
+  };
+}
+
+async function readPage(url: string, fetcher: typeof fetch) {
   try {
     const response = await fetcher(url, {
       redirect: "error",
@@ -100,9 +175,11 @@ export async function research(job: Job, fetcher = fetch) {
           !warnings(line).length &&
           !/cookie|privacy policy|copyright|@|https?:/i.test(line),
       );
-    if (!paragraphs.length) throw new Error();
+    const contacts = publicContacts(text, url);
+    if (!paragraphs.length && !contacts.length) throw new Error();
     return {
       url,
+      contacts,
       excerpts: [...new Set(paragraphs)].slice(0, 4),
       checked: iso(),
     };

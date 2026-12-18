@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { Client, LogLevel } from "@notionhq/client";
 import { EncryptJWT, jwtDecrypt } from "jose";
 import { z } from "zod";
+import { setTimeout as pace } from "node:timers/promises";
 import { iso, Problem, type Workspace } from "../domain/workspace.ts";
 
 export function notionEnabled() {
@@ -28,6 +29,12 @@ export const notionCommands = z.discriminatedUnion("action", [
   z.object({ action: z.literal("notionConnect") }),
   z.object({ action: z.literal("notionDisconnect") }),
   z.object({ action: z.literal("notionPublish"), confirm: z.literal(true) }),
+  z.object({
+    action: z.literal("notionSync"),
+    source: z.uuid(),
+    ids: z.array(z.string().min(1).max(90)).min(1).max(10),
+    confirm: z.literal(true),
+  }),
 ]);
 export const grantSchema = z.object({
   sub: z.string().min(1),
@@ -133,6 +140,109 @@ export function notionRows(workspace: Workspace) {
         " | ",
       ),
     );
+}
+
+function notionWriter(key: string, source: string) {
+  const api = client(key);
+  const text = (content: string) => [
+    { type: "text" as const, text: { content } },
+  ];
+  return {
+    async find(identity: string) {
+      const page = await api.dataSources.query({
+        data_source_id: source,
+        filter: { property: "Rolelane Key", rich_text: { equals: identity } },
+        page_size: 2,
+      });
+      return page.results.map((result) => result.id);
+    },
+    async write(
+      row: {
+        identity: string;
+        company: string;
+        role: string;
+        status: string;
+        deadline: string;
+      },
+      id?: string,
+    ) {
+      const properties = {
+        "Rolelane Key": { rich_text: text(row.identity) },
+        Name: { title: text(row.company) },
+        Role: { rich_text: text(row.role) },
+        Status: { rich_text: text(row.status) },
+        Deadline: { date: row.deadline ? { start: row.deadline } : null },
+      };
+      await pace(360);
+      if (id) await api.pages.update({ page_id: id, properties });
+      else
+        await api.pages.create({
+          parent: { type: "data_source_id", data_source_id: source },
+          properties,
+        });
+      await pace(360);
+    },
+  };
+}
+
+export async function syncRows(
+  workspace: Workspace,
+  owner: string,
+  ids: string[],
+  writer: ReturnType<typeof notionWriter>,
+) {
+  const requested = new Set(ids);
+  const jobs = workspace.jobs.filter(
+    (job) =>
+      job.source !== "Sample" &&
+      job.stage !== "Hidden" &&
+      requested.has(job.id),
+  );
+  if (!jobs.length || jobs.length > 10 || requested.size !== jobs.length)
+    throw new Problem("Select up to ten current non-sample records.");
+  let created = 0,
+    updated = 0;
+  try {
+    for (const job of jobs) {
+      const identity = createHash("sha256")
+        .update(JSON.stringify([owner, job.id]))
+        .digest("hex");
+      const found = await writer.find(identity);
+      if (found.length > 1)
+        throw new Problem(
+          "Duplicate Rolelane keys in Notion. Resolve them before syncing again.",
+        );
+      await writer.write(
+        {
+          identity,
+          company: job.company,
+          role: job.title,
+          status: job.stage,
+          deadline: job.deadline,
+        },
+        found[0],
+      );
+      if (found.length) updated++;
+      else created++;
+    }
+  } catch (error) {
+    if (error instanceof Problem) throw error;
+    throw new Problem(
+      `Notion sync stopped after ${created + updated} confirmed rows. Check the table, schema and access before continuing.`,
+      502,
+    );
+  }
+  return `Notion: ${created} created, ${updated} updated.`;
+}
+
+export async function syncNotion(
+  workspace: Workspace,
+  owner: string,
+  key: string,
+  source: string,
+  ids: string[],
+) {
+  return syncRows(workspace, owner, ids, notionWriter(key, source));
 }
 
 export async function publish(workspace: Workspace, key: string) {

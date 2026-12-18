@@ -9,10 +9,13 @@
   "scripts": {
     "dev": "next dev --hostname 127.0.0.1",
     "build": "tsc --noEmit && next build",
+    "build:pages": "next build",
+    "postbuild:pages": "node src/server/pages.ts",
     "start": "next start --hostname 127.0.0.1",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.ts",
     "test:browser": "playwright test tests/workspace.spec.ts --workers=1 --reporter=list",
+    "test:pages": "node --test tests/pages.browser.ts",
     "worker": "node --env-file-if-exists=.env.local src/worker/index.ts"
   },
   "devDependencies": {
@@ -37,6 +40,9 @@
     "@supabase/supabase-js": "^2.120.1",
     "@types/html-to-text": "^9.0.4",
     "@types/pdfkit": "^0.17.7",
+    "@unified-latex/unified-latex-types": "^1.8.4",
+    "@unified-latex/unified-latex-util-parse": "^1.8.4",
+    "@unified-latex/unified-latex-util-print-raw": "^1.8.4",
     "csv-parse": "^7.0.3",
     "csv-stringify": "^6.9.0",
     "diff": "^9.0.0",
@@ -44,19 +50,23 @@
     "fflate": "^0.8.4",
     "google-auth-library": "^11.4.1",
     "html-to-text": "^10.0.1",
+    "htmlparser2": "^10.1.0",
     "ics": "^3.13.2",
     "jose": "^6.3.1",
     "lucide-react": "^1.94.0",
     "mammoth": "^1.13.1",
+    "marked": "^18.4.2",
     "next": "^16.5.3",
     "nodemailer": "^10.6.7",
-    "openai": "^7.77.0",
     "pdfkit": "^0.21.0",
     "pg": "^8.23.1",
+    "postal-mime": "^4.2.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "read-excel-file": "^9.3.29",
     "simple-icons": "^16.41.0",
     "unpdf": "^3.1.0",
+    "yaml": "^2.9.1",
     "zod": "^4.6.7"
   }
 }

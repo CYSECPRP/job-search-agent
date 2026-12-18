@@ -5,6 +5,7 @@ import {
   FileUp,
   History,
   Link2,
+  Search,
   Plus,
   RefreshCw,
   Save,
@@ -13,11 +14,13 @@ import {
 } from "lucide-react";
 import {
   contracts,
+  boardSchema,
   emptyWorkspace,
   modeOptions,
   sources,
   styles,
   type Board,
+  type Employer,
   type Job,
   type Listing,
   type Preferences,
@@ -32,6 +35,7 @@ import {
 import {
   Button,
   CheckField,
+  Copy,
   dateLabel,
   Field,
   FitLabel,
@@ -42,6 +46,117 @@ import {
   useApp,
 } from "./shared";
 
+const interviewSteps = [
+  [
+    "Education",
+    "What are you studying or what degree have you completed? Include the institution and dates.",
+  ],
+  [
+    "Experience",
+    "Which roles or internships have you held? Include dates, responsibilities and an outcome you can verify.",
+  ],
+  [
+    "Projects",
+    "What have you built? Describe your own contribution, tools and evidence links.",
+  ],
+  [
+    "Skills",
+    "Which skills have you used in real work, projects or coursework?",
+  ],
+  [
+    "Achievements & Certifications",
+    "Which completed awards, certifications or competitions can you document?",
+  ],
+  ["Goals", "What work would you like to do more often?"],
+  [
+    "Availability",
+    "When could you start, and what schedule can you commit to?",
+  ],
+] as const;
+
+function ProfileInterview({
+  draft,
+  update,
+}: {
+  draft: Profile;
+  update: (profile: Partial<Profile>) => void;
+}) {
+  const [step, setStep] = useState(0);
+  const [answers, setAnswers] = useState<string[]>(() =>
+    interviewSteps.map(([label]) =>
+      label === "Goals"
+        ? draft.goals
+        : label === "Availability"
+          ? draft.availability
+          : "",
+    ),
+  );
+  const [done, setDone] = useState(false);
+  const [label, question] = interviewSteps[step];
+  const resume = interviewSteps
+    .slice(0, 5)
+    .flatMap(([heading], index) =>
+      answers[index].trim() ? [`${heading}\n${answers[index].trim()}`] : [],
+    )
+    .join("\n\n");
+  const merged = [draft.cv, resume].filter(Boolean).join("\n\n");
+  if (done)
+    return (
+      <p className="inline-tip">
+        Answers added to the editable profile below. Not confirmed yet.
+      </p>
+    );
+  return (
+    <div className="stack compact">
+      <small>
+        Profile interview / {step + 1} of {interviewSteps.length} / {label}
+      </small>
+      <progress max={interviewSteps.length} value={step + 1} />
+      <Field label={question}>
+        <textarea
+          rows={5}
+          maxLength={step < 5 ? 5000 : 250}
+          value={answers[step]}
+          onChange={(event) =>
+            setAnswers((items) =>
+              items.map((value, index) =>
+                index === step ? event.target.value : value,
+              ),
+            )
+          }
+        />
+      </Field>
+      <div className="actions between">
+        <Button disabled={!step} onClick={() => setStep(step - 1)}>
+          Previous
+        </Button>
+        {step + 1 < interviewSteps.length ? (
+          <Button primary onClick={() => setStep(step + 1)}>
+            {answers[step].trim() ? "Next question" : "Skip"}
+          </Button>
+        ) : (
+          <Button
+            primary
+            icon={Check}
+            disabled={merged.length < 25 || merged.length > 32000}
+            onClick={() => {
+              update({
+                cv: merged,
+                goals: answers[5].trim().replace(/\s+/g, " "),
+                availability: answers[6].trim().replace(/\s+/g, " "),
+                source: draft.source || "Profile interview",
+              });
+              setDone(true);
+            }}
+          >
+            Review answers
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function ProfileForm() {
   const { data, run, busy, upload, navigate, notify } = useApp();
   const { sample, profile } = data.workspace;
@@ -49,7 +164,9 @@ export function ProfileForm() {
     sample ? emptyWorkspace().profile : profile,
   );
   const [confirmed, setConfirmed] = useState(false);
-  const [method, setMethod] = useState<"Resume" | "Guided entry">("Resume");
+  const [method, setMethod] = useState<"Resume" | "Guided entry" | "Interview">(
+    "Resume",
+  );
   const [entry, setEntry] = useState("");
   const [kind, setKind] = useState("Experience");
   const [more, setMore] = useState(false);
@@ -57,16 +174,45 @@ export function ProfileForm() {
     setConfirmed(false);
     setDraft((previous) => ({ ...previous, ...change }));
   }
+  async function importResume(file: File) {
+    if (file.size > 4000000) return notify("Select a file under 4 MB.", true);
+    const text = await upload(file);
+    if (!text) return;
+    const letter = /\.tex$/i.test(file.name);
+    const cv = draft.cv && !letter ? `${draft.cv}\n\n${text}` : text;
+    if (cv.length > 32000)
+      return notify(
+        "Combined text exceeds 32,000 characters. Shorten the profile before appending.",
+        true,
+      );
+    const header = text
+      .split(/\n(?:summary|education|experience|projects)\s*\n/i)[0]
+      .slice(0, 800);
+    const first = header.split("\n")[0].trim();
+    const links = [...new Set(header.match(/https:\/\/[^\s|]+/gi) ?? [])].join(
+      " ",
+    );
+    update({
+      cv,
+      source: file.name.slice(0, 250),
+      layout: letter ? "letter-v1" : draft.layout,
+      name: draft.name || (/^[\p{L} .'-]{3,70}$/u.test(first) ? first : ""),
+      email:
+        draft.email || text.match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/i)?.[0] || "",
+      phone: draft.phone || header.match(/\+?\d[\d ()-]{7,17}\d/)?.[0] || "",
+      links: draft.links || (links.length <= 250 ? links : ""),
+    });
+  }
   function input(
     label: string,
-    key: keyof Omit<Profile, "confirmed" | "cv">,
+    key: keyof Omit<Profile, "confirmed" | "cv" | "proofs">,
     placeholder = "",
     required = false,
   ) {
     return (
       <Field label={label}>
         <input
-          value={draft[key]}
+          value={draft[key] ?? ""}
           required={required}
           maxLength={250}
           type={key === "email" ? "email" : "text"}
@@ -110,6 +256,11 @@ export function ProfileForm() {
       <div className="form-grid">
         {input("Full name", "name", "Your name", true)}
         {input("Email", "email", "you@example.com", true)}
+        {data.linkedIn?.name && (
+          <Button onClick={() => update({ name: data.linkedIn!.name })}>
+            Use LinkedIn name: {data.linkedIn.name}
+          </Button>
+        )}
         {input("Location", "location", "City, country")}
         {input("Phone", "phone")}
         <Field label="Portfolio and profile links" full>
@@ -122,7 +273,7 @@ export function ProfileForm() {
         </Field>
       </div>
       <div className="tabs">
-        {(["Resume", "Guided entry"] as const).map((tab) => (
+        {(["Resume", "Guided entry", "Interview"] as const).map((tab) => (
           <button
             type="button"
             key={tab}
@@ -133,7 +284,9 @@ export function ProfileForm() {
           </button>
         ))}
       </div>
-      {method === "Resume" ? (
+      {method === "Interview" ? (
+        <ProfileInterview draft={draft} update={update} />
+      ) : method === "Resume" ? (
         <label className="upload-area">
           <FileUp size={22} />
           <span>
@@ -151,32 +304,7 @@ export function ProfileForm() {
               const file = event.target.files?.[0];
               event.target.value = "";
               if (!file) return;
-              if (file.size > 4000000) {
-                notify("Select a file under 4 MB.", true);
-                return;
-              }
-              const text = await upload(file);
-              if (!text) return;
-              const cv = draft.cv ? `${draft.cv}\n\n${text}` : text;
-              if (cv.length > 32000) {
-                notify(
-                  "Combined text exceeds 32,000 characters. Shorten the profile before appending.",
-                  true,
-                );
-                return;
-              }
-              const first = text.split("\n")[0];
-              update({
-                cv,
-                name:
-                  draft.name ||
-                  (/^[\p{L} .'-]{3,70}$/u.test(first) ? first.trim() : ""),
-                email:
-                  draft.email ||
-                  text.match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/i)?.[0] ||
-                  "",
-                source: file.name.slice(0, 250),
-              });
+              await importResume(file);
             }}
           />
         </label>
@@ -226,6 +354,19 @@ export function ProfileForm() {
           </Button>
         </div>
       )}
+      <Field label="Resume layout">
+        <select
+          value={draft.layout ?? "standard"}
+          onChange={(event) =>
+            update({ layout: event.target.value as Profile["layout"] })
+          }
+        >
+          <option value="standard">Standard</option>
+          <option value="letter-v1">
+            Overleaf / Letter / 10 pt / one page
+          </option>
+        </select>
+      </Field>
       <Field label={`Master resume${draft.source ? ` · ${draft.source}` : ""}`}>
         <textarea
           value={draft.cv}
@@ -234,6 +375,15 @@ export function ProfileForm() {
           maxLength={32000}
           required
           placeholder="Experience, projects, education, achievements and skills"
+          onPaste={(event) => {
+            const source = event.clipboardData.getData("text/plain");
+            if (/\\(?:documentclass|begin\{document\})/.test(source)) {
+              event.preventDefault();
+              void importResume(
+                new File([source], "Pasted resume.tex", { type: "text/plain" }),
+              );
+            }
+          }}
           onChange={(event) => update({ cv: event.target.value })}
         />
       </Field>
@@ -267,6 +417,9 @@ export function ProfileForm() {
           {input("Language", "language")}
           {input("Availability", "availability")}
           {input("Work authorization by country", "authorization")}
+          {input("First name for forms", "firstName")}
+          {input("Last name for forms", "lastName")}
+          {input("Portfolio URL for forms", "portfolio", "https://")}
         </div>
       )}
       <CheckField
@@ -286,6 +439,177 @@ export function ProfileForm() {
         </Button>
       </div>
     </form>
+  );
+}
+
+function SourcePicker({
+  draft,
+  update,
+}: {
+  draft: Preferences;
+  update: (change: Partial<Preferences>) => void;
+}) {
+  const { data, run, busy } = useApp();
+  const [provider, setProvider] =
+    useState<(typeof sources)[number]>("Greenhouse");
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<Employer[]>();
+  const [recipe, setRecipe] = useState("");
+  const [term, setTerm] = useState(draft.catalog?.query ?? "intern");
+  const [country, setCountry] = useState(draft.catalog?.country ?? "IN");
+  const fromLink = /^https:\/\//i.test(query);
+  return (
+    <div className="stack compact">
+      <details className="source-picker">
+        <summary>Find employers or detect a portal</summary>
+        <div className="stack compact py-3">
+          <div className="row">
+            {!fromLink && (
+              <Select
+                label="Directory provider"
+                value={provider}
+                options={sources}
+                onChange={(value) => {
+                  setResults(undefined);
+                  setProvider(value as typeof provider);
+                }}
+              />
+            )}
+            <input
+              className="text-input"
+              aria-label="Employer or board URL"
+              placeholder="Employer ID prefix or HTTPS link"
+              maxLength={1800}
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setResults(undefined);
+                setRecipe("");
+              }}
+            />
+            <IconButton
+              icon={Search}
+              label="Look up employer"
+              disabled={!!busy || query.trim().length < 2}
+              onClick={async () => {
+                const result = await run(
+                  fromLink
+                    ? { action: "detectSource", url: query.trim() }
+                    : { action: "findEmployer", provider, query: query.trim() },
+                );
+                setResults(result?.employers);
+                setRecipe(result?.recipe ?? "");
+              }}
+            />
+          </div>
+          {results?.length === 0 && (
+            <small>No matching boards under this initial.</small>
+          )}
+          {results?.map(({ name, url, board }) => {
+            const same = (item: Board) =>
+              item.provider === board.provider && item.slug === board.slug;
+            const enabled = data.local || data.boards.some(same);
+            const selected = draft.boards.some(same);
+            return (
+              <div key={url} className="row between">
+                <div>
+                  <a
+                    href={url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="link"
+                  >
+                    {name}
+                  </a>
+                  <small>
+                    {" "}
+                    / {board.provider}:{board.slug}
+                  </small>
+                </div>
+                {enabled ? (
+                  <IconButton
+                    icon={selected ? Check : Plus}
+                    label={selected ? "Selected" : `Add ${name} board`}
+                    disabled={selected || draft.boards.length >= 120}
+                    onClick={() => update({ boards: [...draft.boards, board] })}
+                  />
+                ) : (
+                  <small>Operator approval needed</small>
+                )}
+              </div>
+            );
+          })}
+          {recipe && (
+            <>
+              <h3>Structured portal configuration</h3>
+              <pre className="note whitespace-pre-wrap break-all">{recipe}</pre>
+              <Copy text={recipe} />
+              <small>
+                Pending operator approval and a structured feed check.
+              </small>
+            </>
+          )}
+          <small>
+            Directory:{" "}
+            <a
+              className="link"
+              href="https://github.com/career-ops-hq/career-ops/tree/main/employers"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Career-Ops contributors
+            </a>{" "}
+            / CC BY 4.0 / filtered for supported boards.
+          </small>
+        </div>
+      </details>
+      <CheckField
+        label="Search the Career-Ops Map with my title, country and search date only"
+        checked={!!draft.catalog}
+        onChange={(enabled) =>
+          update({
+            catalog: enabled
+              ? { query: term, country, consent: true }
+              : undefined,
+          })
+        }
+      />
+      {draft.catalog && (
+        <div className="form-grid">
+          <Field label="Map title keywords">
+            <input
+              required
+              minLength={2}
+              maxLength={100}
+              value={draft.catalog.query}
+              onChange={(event) => {
+                setTerm(event.target.value);
+                update({
+                  catalog: { ...draft.catalog!, query: event.target.value },
+                });
+              }}
+            />
+          </Field>
+          <Field label="Country code">
+            <input
+              required
+              pattern="[A-Z]{2}"
+              maxLength={2}
+              value={draft.catalog.country}
+              onChange={(event) => {
+                const code = event.target.value.toUpperCase();
+                setCountry(code);
+                update({ catalog: { ...draft.catalog!, country: code } });
+              }}
+            />
+          </Field>
+          <small className="full">
+            Shared catalog / 15 minute minimum refresh / no profile or
+            application data.
+          </small>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -358,12 +682,18 @@ function PreferencesForm() {
           ))}
         </div>
       )}
+      <CheckField
+        label="All technology internships and graduate roles"
+        checked={!!draft.earlyTech}
+        onChange={(earlyTech) => update({ earlyTech })}
+      />
       <div className="form-grid">
-        {text(
-          "roles",
-          "Target titles or title fragments, comma separated",
-          true,
-        )}
+        {!draft.earlyTech &&
+          text(
+            "roles",
+            "Target titles or title fragments, comma separated",
+            true,
+          )}
         {text("places", "Locations")}
         {text("keywords", "Additional skills to score")}
         {text("excluded", "Excluded employers")}
@@ -396,6 +726,19 @@ function PreferencesForm() {
         checked={draft.remoteIndia}
         onChange={(remoteIndia) => update({ remoteIndia })}
       />
+      <CheckField
+        label="I need sponsorship. Exclude explicit no-sponsorship roles."
+        checked={!!draft.needsSponsor}
+        onChange={(needsSponsor) => update({ needsSponsor })}
+      />
+      <Field label="Languages I can work in (optional filter)">
+        <input
+          maxLength={250}
+          value={draft.languages ?? ""}
+          placeholder="English, Hindi"
+          onChange={(event) => update({ languages: event.target.value })}
+        />
+      </Field>
       <fieldset>
         <legend>Job types</legend>
         <div className="option-grid">
@@ -434,6 +777,14 @@ function PreferencesForm() {
           ))}
         </div>
       </fieldset>
+      <SourcePicker draft={draft} update={update} />
+      {(data.companion || draft.readExports) && (
+        <CheckField
+          label="Import job exports and LinkedIn alerts from my private worker folder during scans"
+          checked={!!draft.readExports}
+          onChange={(readExports) => update({ readExports })}
+        />
+      )}
       <fieldset>
         <legend>Employer boards</legend>
         <div className="option-grid">
@@ -470,16 +821,18 @@ function PreferencesForm() {
             <div className="row">
               <input
                 value={slug}
-                maxLength={64}
+                maxLength={150}
                 onChange={(event) => setSlug(event.target.value)}
-                placeholder="Employer slug"
+                placeholder={
+                  provider === "Workday" ? "tenant.wd5.Site" : "Employer slug"
+                }
               />
               <IconButton
                 icon={Plus}
                 label="Add employer board"
                 disabled={
-                  !/^[a-zA-Z0-9_-]{1,64}$/.test(extra.slug) ||
-                  draft.boards.length >= 12 ||
+                  !boardSchema.safeParse(extra).success ||
+                  draft.boards.length >= 120 ||
                   draft.boards.some((board) => key(board) === key(extra))
                 }
                 onClick={() => {
@@ -491,18 +844,61 @@ function PreferencesForm() {
           </Field>
         </div>
       )}
+      <CheckField
+        label="Prepare eligible drafts automatically. Never submit without my approval."
+        checked={!!draft.autoDraft}
+        onChange={(autoDraft) =>
+          update({ autoDraft, freeAI: autoDraft && draft.freeAI })
+        }
+      />
+      {draft.autoDraft && (
+        <CheckField
+          label="Check approved employer pages before drafting"
+          checked={!!draft.researchBeforeDraft}
+          onChange={(researchBeforeDraft) => update({ researchBeforeDraft })}
+        />
+      )}
+      {draft.autoDraft && data.ai && (
+        <CheckField
+          label={`Allow ${data.aiProvider} to rank selected resume excerpts against employer postings in the background.`}
+          checked={
+            !!draft.freeAI &&
+            (draft.rankingProvider ?? "Workers AI Free") === data.aiProvider
+          }
+          onChange={(freeAI) =>
+            update({
+              freeAI,
+              rankingProvider:
+                data.aiProvider === "Local Ollama"
+                  ? "Local Ollama"
+                  : "Workers AI Free",
+            })
+          }
+        />
+      )}
       <div className="form-grid">
         <Field label={data.local ? "Scan while open" : "Scan frequency"}>
-          <Select
-            label="Scan frequency"
-            options={["Manual", "6 hours", "12 hours", "24 hours"]}
-            value={draft.interval ? `${draft.interval} hours` : "Manual"}
-            onChange={(value) =>
+          <select
+            aria-label="Scan frequency"
+            value={draft.interval}
+            onChange={(event) =>
               update({
-                interval: (parseInt(value) || 0) as Preferences["interval"],
+                interval: Number(event.target.value) as Preferences["interval"],
               })
             }
-          />
+          >
+            <option value={0}>Manual</option>
+            {[1, 5, 15].map((minutes) => (
+              <option value={minutes / 60} key={minutes}>
+                {minutes} {minutes === 1 ? "minute" : "minutes"}
+              </option>
+            ))}
+            {[6, 12, 24].map((hours) => (
+              <option value={hours} key={hours}>
+                {hours} hours
+              </option>
+            ))}
+          </select>
         </Field>
         <Field label="Follow-up interval in days (0 = off)">
           <input
@@ -573,7 +969,7 @@ function AddJob() {
     <Field label={label} full={key === "url"}>
       <input
         type={type}
-        value={draft[key]}
+        value={draft[key] ?? ""}
         required={required}
         onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
       />
@@ -595,7 +991,11 @@ function AddJob() {
               ? { action: "link", url: draft.url }
               : {
                   action: "capture",
-                  listing: draft,
+                  listing: {
+                    ...draft,
+                    formUrl: draft.formUrl || undefined,
+                    applyUrl: draft.applyUrl || undefined,
+                  },
                   prompts: questions
                     .split("\n")
                     .map((line) => line.trim())
@@ -635,6 +1035,8 @@ function AddJob() {
             {field("title", "Job title", "text", true)}
             {field("location", "Location")}
             {field("salary", "Salary or stipend")}
+            {field("applyUrl", "Application URL", "url")}
+            {field("formUrl", "Google Form URL", "url")}
             <Field label="Work mode">
               <Select
                 label="Work arrangement"
@@ -710,16 +1112,30 @@ function AddJob() {
 
 function Changes({ job }: { job: Job }) {
   const { run, busy } = useApp();
-  const [description, setDescription] = useState("");
+  const correctable =
+    (job.source === "Telegram" || !!job.incomplete) && !job.kits.length;
+  const [lead, setLead] = useState({
+    company: job.company,
+    title: job.title,
+    location: job.location,
+    type: job.type,
+  });
+  const [description, setDescription] = useState(
+    correctable ? job.description : "",
+  );
   const [version, setVersion] = useState(0);
   const baseline = job.priorDescriptions[version]?.text || job.description;
+  const previous = termsIn(description ? job.description : baseline);
+  const current = termsIn(description || job.description);
+  const introduced = current.filter((term) => !previous.includes(term));
+  const removed = previous.filter((term) => !current.includes(term));
   return (
     <Modal title="Posting changes" wide>
       <div className="stack">
         <h3>
           {job.title} · {job.company}
         </h3>
-        {job.board ? (
+        {job.board && (
           <Button
             icon={RefreshCw}
             loading={!!busy}
@@ -729,8 +1145,43 @@ function Changes({ job }: { job: Job }) {
           >
             Refresh posting
           </Button>
-        ) : (
+        )}
+        {(!job.board || job.incomplete) && (
           <>
+            {correctable && (
+              <div className="form-grid">
+                {(["company", "title", "location"] as const).map((key) => (
+                  <Field
+                    key={key}
+                    label={
+                      key === "company"
+                        ? "Employer"
+                        : key === "title"
+                          ? "Job title"
+                          : "Confirmed location"
+                    }
+                  >
+                    <input
+                      maxLength={250}
+                      value={lead[key]}
+                      onChange={(event) =>
+                        setLead({ ...lead, [key]: event.target.value })
+                      }
+                    />
+                  </Field>
+                ))}
+                <Field label="Job type">
+                  <Select
+                    label="Job type"
+                    value={lead.type}
+                    options={contracts}
+                    onChange={(value) =>
+                      setLead({ ...lead, type: value as Listing["type"] })
+                    }
+                  />
+                </Field>
+              </div>
+            )}
             <Field label="Current description from the same posting">
               <textarea
                 rows={6}
@@ -743,16 +1194,33 @@ function Changes({ job }: { job: Job }) {
               loading={!!busy}
               disabled={
                 description.trim().length < 30 ||
-                description.trim() === job.description
+                (correctable &&
+                  (!lead.company.trim() ||
+                    !lead.title.trim() ||
+                    /unconfirmed$/i.test(lead.company) ||
+                    /unconfirmed$|^LinkedIn job \d+$/i.test(lead.title))) ||
+                (!correctable && description.trim() === job.description)
               }
               onClick={async () => {
-                if (await run({ action: "revise", id: job.id, description })) {
+                if (
+                  await run(
+                    {
+                      action: "revise",
+                      id: job.id,
+                      description,
+                      lead: correctable ? lead : undefined,
+                    },
+                    "Updated listing. Check the approval inbox.",
+                  )
+                ) {
                   setVersion(0);
                   setDescription("");
                 }
               }}
             >
-              Confirm changed description
+              {correctable
+                ? "Confirm listing details"
+                : "Confirm changed description"}
             </Button>
           </>
         )}
@@ -769,6 +1237,20 @@ function Changes({ job }: { job: Job }) {
               ))}
             </select>
           </Field>
+        )}
+        {(!!introduced.length || !!removed.length) && (
+          <div className="tag-set">
+            {introduced.map((term) => (
+              <span key={term} className="tag yes">
+                Added: {term}
+              </span>
+            ))}
+            {removed.map((term) => (
+              <span key={term} className="tag attention">
+                Removed: {term}
+              </span>
+            ))}
+          </div>
         )}
         <div className="changes">
           {diffLines(
@@ -913,24 +1395,24 @@ export function Intake() {
       );
     case "history":
       return (
-        <Modal title="Import tracker CSV">
+        <Modal title="Import application history">
           <div className="stack">
             <p>
-              Required columns: date (YYYY-MM-DD), company, role, status.
-              Optional: notes.
+              Submitted applications only. AI Job Search CSV or Career-Ops
+              Markdown table: date, company, role and status.
             </p>
             <label className="upload-area">
               <Upload size={20} />
-              Select CSV
+              Import verified history
               <input
                 type="file"
-                accept=".csv"
+                accept=".csv,.md"
                 disabled={!!busy}
                 onChange={async (event) => {
                   const file = event.target.files?.[0];
                   if (!file) return;
                   if (file.size > 150000) {
-                    notify("CSV is larger than 150 KB.", true);
+                    notify("Tracker is larger than 150 KB.", true);
                     return;
                   }
                   await run({

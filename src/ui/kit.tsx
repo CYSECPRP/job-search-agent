@@ -18,10 +18,12 @@ import {
 } from "lucide-react";
 import { diffLines } from "diff";
 import {
+  answerHistory,
   countAnswer,
   hasApplied,
   pending,
   preflight,
+  staleKit,
 } from "../domain/application.ts";
 import { evaluate, sensitive } from "../domain/evaluation.ts";
 import {
@@ -34,6 +36,7 @@ import {
   type Question,
 } from "../domain/workspace.ts";
 import type { Preview } from "../domain/commands.ts";
+import { FormHandoff } from "./connections";
 import {
   Button,
   CheckField,
@@ -50,10 +53,16 @@ import {
 } from "./shared";
 
 function Draft({ job }: { job: Job }) {
-  const { data, open, run, busy } = useApp();
+  const { data, dialog, open, run, busy } = useApp();
   const { workspace } = data;
   const fit = evaluate(job, workspace.profile, workspace.preferences);
   const [ai, setAi] = useState(false);
+  const [angle, setAngle] = useState<{
+    why: string;
+    problem: string;
+    approach: string;
+    tone: "Standard" | "Formal" | "Conversational";
+  }>({ why: "", problem: "", approach: "", tone: "Standard" });
   const allowed = !fit.flags.length && !fit.conflicts.length;
   return (
     <Modal title="Tailor application">
@@ -88,14 +97,51 @@ function Draft({ job }: { job: Job }) {
           </p>
         )}
         <EmployerContext job={job} />
+        <details open={dialog?.start === "cover"}>
+          <summary>Cover letter angle</summary>
+          <div className="stack compact py-3">
+            {(["why", "problem", "approach"] as const).map((field) => (
+              <Field
+                key={field}
+                label={
+                  field === "why"
+                    ? "Why this role?"
+                    : field === "problem"
+                      ? "What problem interests you?"
+                      : "How would you approach it?"
+                }
+              >
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  value={angle[field]}
+                  onChange={(event) =>
+                    setAngle({ ...angle, [field]: event.target.value })
+                  }
+                />
+              </Field>
+            ))}
+            <Select
+              label="Cover letter tone"
+              value={angle.tone}
+              options={["Standard", "Formal", "Conversational"]}
+              onChange={(value) =>
+                setAngle({ ...angle, tone: value as typeof angle.tone })
+              }
+            />
+          </div>
+        </details>
         <div className="stack compact">
           <h3>Application kit</h3>
           <p className="muted">
             Resume, CV, cover letter, email and form answers ·{" "}
-            {workspace.preferences.style} style
+            {workspace.profile.layout === "letter-v1"
+              ? "Overleaf Letter"
+              : workspace.preferences.style}{" "}
+            style
           </p>
         </div>
-        {data.ai ? (
+        {data.ai && !job.viaTelegram && job.source !== "Telegram" ? (
           <>
             <CheckField
               label={`AI draft, independent review and revision (3 calls, ${data.limit - data.used} remaining)`}
@@ -106,14 +152,14 @@ function Draft({ job }: { job: Job }) {
             {ai && (
               <p className="muted">
                 Selected resume excerpts, writing preferences, recent company
-                excerpts and the posting will be sent to OpenAI. Check the final
-                claims before use.
+                excerpts and the posting will be sent to {data.aiProvider}.
+                Check the final claims before use.
               </p>
             )}
           </>
         ) : (
           <p className="muted">
-            Local tailoring uses your confirmed resume text. Hosted AI is off.
+            Local tailoring uses your confirmed resume text.
           </p>
         )}
         {workspace.profile.confirmed ? (
@@ -123,8 +169,8 @@ function Draft({ job }: { job: Job }) {
             disabled={!allowed || !!busy}
             loading={busy === "draft"}
             onClick={async () => {
-              if (await run({ action: "draft", id: job.id, ai }))
-                open("kit", job.id);
+              if (await run({ action: "draft", id: job.id, ai, angle }))
+                open("kit", job.id, dialog?.start);
             }}
           >
             {busy === "draft"
@@ -141,19 +187,49 @@ function Draft({ job }: { job: Job }) {
   );
 }
 
+function SubmittedAnswers({
+  job,
+  question,
+  select,
+}: {
+  job: Job;
+  question: Question;
+  select: (answer: string) => void;
+}) {
+  const { data } = useApp();
+  const choices = answerHistory(data.workspace, job, question);
+  if (!choices.length) return null;
+  return (
+    <details>
+      <summary>Previously submitted answers ({choices.length})</summary>
+      {choices.map((item, index) => (
+        <div key={index} className="stack compact py-3">
+          <small>
+            {item.company} / {item.title} / Kit from {dateLabel(item.created)}
+          </small>
+          <p className="note">{item.answer}</p>
+          <Button icon={Plus} onClick={() => select(item.answer)}>
+            Use answer
+          </Button>
+        </div>
+      ))}
+    </details>
+  );
+}
+
 function Questions({
   docs,
-  original,
+  job,
   change,
   disabled,
 }: {
   docs: Documents;
-  original: Question[];
+  job: Job;
   change: (value: Partial<Documents>) => void;
   disabled: boolean;
 }) {
   const required = (field: Question) =>
-    original.find((item) => item.prompt === field.prompt && item.required);
+    job.questions.find((item) => item.prompt === field.prompt && item.required);
   const update = (index: number, values: Partial<Question>) =>
     change({
       questions: docs.questions.map((field, position) =>
@@ -205,6 +281,13 @@ function Questions({
               }
             />
           </Field>
+          {!disabled && !question.answer && (
+            <SubmittedAnswers
+              job={job}
+              question={question}
+              select={(answer) => update(index, { answer })}
+            />
+          )}
           <div className="form-grid">
             <Field label="Limit (0 = unknown)">
               <input
@@ -308,7 +391,8 @@ function Report({ kit, kind }: { kit: Kit; kind: DocumentKind }) {
           <strong>Keyword coverage</strong>
           <p className="muted">
             {report.covered.length} of{" "}
-            {report.covered.length + report.missing.length} exact terms detected
+            {report.covered.length + report.missing.length} exact terms
+            supported by your profile
           </p>
           <div className="tag-set">
             {report.covered.map((keyword) => (
@@ -319,6 +403,12 @@ function Report({ kit, kind }: { kit: Kit; kind: DocumentKind }) {
           </div>
           {report.missing.length > 0 && (
             <small>Missing: {report.missing.join(", ")}</small>
+          )}
+          {!!report.unsupportedTerms?.length && (
+            <small>
+              Present without evidence, not counted:{" "}
+              {report.unsupportedTerms.join(", ")}
+            </small>
           )}
         </>
       )}
@@ -397,14 +487,31 @@ function PdfPages({
 }
 
 function KitEditor({ job }: { job: Job }) {
-  const { data, run, busy, open } = useApp();
+  const { data, dialog, run, busy, open } = useApp();
+  const start = dialog?.start;
   const [index, setIndex] = useState(0);
   const kit = job.kits[index] ?? job.kits[0];
-  const [section, setSection] = useState<Section>("Resume");
-  const [format, setFormat] = useState<ExportType>("pdf");
+  const [section, setSection] = useState<Section>(
+    start === "forms"
+      ? "Form answers"
+      : start === "cover"
+        ? "Cover letter"
+        : start === "message"
+          ? "Email"
+          : "Resume",
+  );
+  const [format, setFormat] = useState<ExportType>(
+    start === "tex" ? "tex" : start === "text" ? "txt" : "pdf",
+  );
   const [draft, setDraft] = useState<Documents | null>(null);
   const [confirmed, setConfirmed] = useState(false);
-  const [mode, setMode] = useState("Document");
+  const [mode, setMode] = useState(
+    start === "pdf"
+      ? "PDF preview"
+      : start === "ats"
+        ? "Extracted text"
+        : "Document",
+  );
   const docs = draft ?? kit.docs;
   const dirty = !!draft && JSON.stringify(draft) !== JSON.stringify(kit.docs);
   const locked = index > 0 || pending(job) || !!busy;
@@ -418,9 +525,7 @@ function KitEditor({ job }: { job: Job }) {
     setConfirmed(false);
   };
   const kind = formats.find((item) => item === section);
-  const stale =
-    kit.profileVersion !== data.workspace.profileVersion ||
-    kit.description !== job.description;
+  const stale = staleKit(data.workspace, job, kit);
   return (
     <Modal title="Application kit" wide className="kit-dialog">
       <div className="stack">
@@ -454,6 +559,18 @@ function KitEditor({ job }: { job: Job }) {
             ))}
           </select>
         </div>
+        {kit.letter && (
+          <div
+            className={
+              kit.letter.engine === "Letter preview" ? "warning" : "row"
+            }
+          >
+            {kit.letter.engine === "Letter preview"
+              ? "Letter preview only. Native pdfLaTeX verification unavailable."
+              : "Overleaf Letter / pdfLaTeX"}
+            <small> / SHA-256 {kit.letter.digest.slice(0, 12)}</small>
+          </div>
+        )}
         {stale && (
           <p className="warning">
             The posting or profile changed. Regenerate this application before
@@ -556,19 +673,39 @@ function KitEditor({ job }: { job: Job }) {
               )}
               <div className="actions between">
                 <Copy text={docs[kind]} />
-                <select
-                  disabled={locked}
-                  className="version"
-                  aria-label="Document style"
-                  value={docs.style}
-                  onChange={(event) =>
-                    change({ style: event.target.value as Documents["style"] })
-                  }
-                >
-                  {styles.map((style) => (
-                    <option key={style}>{style}</option>
-                  ))}
-                </select>
+                {kind === "Resume" && kit.letter ? (
+                  <Button
+                    icon={Download}
+                    disabled={dirty || !!busy}
+                    onClick={() =>
+                      void run({
+                        action: "file",
+                        id: job.id,
+                        version: kit.id,
+                        kind: "Resume",
+                        format: "tex",
+                      })
+                    }
+                  >
+                    Overleaf source
+                  </Button>
+                ) : (
+                  <select
+                    disabled={locked}
+                    className="version"
+                    aria-label="Document style"
+                    value={docs.style}
+                    onChange={(event) =>
+                      change({
+                        style: event.target.value as Documents["style"],
+                      })
+                    }
+                  >
+                    {styles.map((style) => (
+                      <option key={style}>{style}</option>
+                    ))}
+                  </select>
+                )}
               </div>
             </div>
             <aside>
@@ -583,12 +720,7 @@ function KitEditor({ job }: { job: Job }) {
           </div>
         )}
         {section === "Form answers" && (
-          <Questions
-            docs={docs}
-            original={job.questions}
-            change={change}
-            disabled={locked}
-          />
+          <Questions docs={docs} job={job} change={change} disabled={locked} />
         )}
         {section === "Email" && (
           <div className="stack">
@@ -644,6 +776,61 @@ function KitEditor({ job }: { job: Job }) {
         {section === "Review" && (
           <div className="stack">
             <h3>Draft review</h3>
+            {kit.template && <small>Preset: {kit.template}</small>}
+            {kit.suggestions?.map(({ target, label, text }, position) => {
+              const before =
+                typeof target === "number"
+                  ? docs.questions[target]?.answer
+                  : docs[target];
+              if (before === undefined) return null;
+              return (
+                <details key={position}>
+                  <summary>AI suggestion / {label}</summary>
+                  <div className="changes">
+                    {diffLines(before, text).map((part, index) => (
+                      <span
+                        key={index}
+                        className={
+                          part.added ? "added" : part.removed ? "removed" : ""
+                        }
+                      >
+                        {part.value}
+                      </span>
+                    ))}
+                  </div>
+                  <Button
+                    icon={FileText}
+                    disabled={
+                      locked ||
+                      stale ||
+                      (typeof target === "number"
+                        ? before !== kit.docs.questions[target]?.answer ||
+                          docs.questions[target]?.prompt !==
+                            kit.docs.questions[target]?.prompt
+                        : before !== kit.docs[target])
+                    }
+                    onClick={() => {
+                      if (typeof target === "number") {
+                        change({
+                          questions: docs.questions.map((field, index) =>
+                            index === target
+                              ? { ...field, answer: text }
+                              : field,
+                          ),
+                        });
+                        setSection("Form answers");
+                      } else {
+                        change({ [target]: text });
+                        setSection(target);
+                        setMode("Document");
+                      }
+                    }}
+                  >
+                    Use in editable draft
+                  </Button>
+                </details>
+              );
+            })}
             {kit.feedback.map((text, position) => (
               <p key={position}>{text}</p>
             ))}
@@ -657,6 +844,21 @@ function KitEditor({ job }: { job: Job }) {
               <summary>Archived job description</summary>
               <p>{kit.description}</p>
             </details>
+            <Button
+              icon={Download}
+              disabled={dirty || !!busy}
+              onClick={() =>
+                void run({
+                  action: "file",
+                  id: job.id,
+                  version: kit.id,
+                  kind: "Resume",
+                  format: "zip",
+                })
+              }
+            >
+              Download private kit archive
+            </Button>
             <div className="actions">
               {[
                 docs.attach,
@@ -689,6 +891,14 @@ function KitEditor({ job }: { job: Job }) {
             )}
           </div>
         )}
+        {!dirty &&
+          !index &&
+          !applied &&
+          !stale &&
+          !pending(job) &&
+          (section === "Review" || section === "Form answers") && (
+            <FormHandoff key={kit.id} kit={kit} job={job} />
+          )}
         {pending(job) && (
           <p className="warning">
             {job.submission?.state === "sent"
@@ -732,12 +942,12 @@ function KitEditor({ job }: { job: Job }) {
             </>
           ) : (
             <>
-              {job.url && (
+              {(job.url || job.applyUrl || job.formUrl) && (
                 <a
                   className="btn"
                   target="_blank"
                   rel="noreferrer"
-                  href={job.url}
+                  href={job.formUrl || job.applyUrl || job.url}
                 >
                   <ExternalLink size={15} />
                   Employer form

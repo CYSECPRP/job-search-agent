@@ -5,6 +5,7 @@ import { extractText, getDocumentProxy } from "unpdf";
 import { unzipSync } from "fflate";
 import mammoth from "mammoth";
 import { literal } from "../domain/evaluation.ts";
+import { readOverleaf } from "./overleaf.ts";
 import {
   Problem,
   type Audit,
@@ -43,15 +44,7 @@ export async function importText(file: File) {
         .value;
     } else if (/\.(txt|md|tex)$/i.test(file.name)) {
       text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      if (/\.tex$/i.test(file.name))
-        text = text
-          .replace(/^[\s\S]*?\\begin\{document\}/, "")
-          .replace(/\\(?:begin|end)\{\w+\}/g, "")
-          .replace(
-            /\\(?:section|subsection|textbf|emph|item|small|large)\*?/gi,
-            "",
-          )
-          .replace(/[{}]/g, "");
+      if (/\.tex$/i.test(file.name)) text = readOverleaf(text);
     } else throw new Problem("Choose PDF, DOCX, Markdown, TeX or plain text.");
   } catch (error) {
     if (error instanceof Problem) throw error;

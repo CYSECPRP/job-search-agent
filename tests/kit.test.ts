@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildKit, unsupported } from "../src/server/kit.ts";
 import {
+  answerHistory,
+  changeStage,
   checkQuestions,
   countAnswer,
   questionFields,
 } from "../src/domain/application.ts";
 import { emptyWorkspace, newJob } from "../src/domain/workspace.ts";
 import { independentReview } from "../src/server/model.ts";
+import { baseTemplate, templateSchema } from "../src/domain/workspace.ts";
 
 const job = newJob({
   company: "Example",
@@ -107,6 +110,118 @@ test("required prompts and limits are preserved; a personal attestation is never
   );
 });
 
+test("answer reuse requires the submitted version, exact prompt, safe content and current limits", async () => {
+  const candidate = structuredClone(workspace);
+  const previous = structuredClone(job);
+  const [question] = questionFields(["Describe a project *"]);
+  previous.questions = [question];
+  const saved = await buildKit(candidate, previous);
+  const entry = saved.docs.questions[0];
+  entry.answer = "Built Python reports.";
+  previous.kits = [saved];
+  candidate.jobs = [previous];
+  const target = { ...job, id: crypto.randomUUID(), company: "Other" };
+  const suggest = () => answerHistory(candidate, target, question);
+  assert.deepEqual(suggest(), []);
+  changeStage(previous, "Applied", "2025-01-01", "", true);
+  const unsubmitted = structuredClone(saved);
+  unsubmitted.id = crypto.randomUUID();
+  unsubmitted.docs.questions[0].answer = "New unsubmitted draft.";
+  previous.kits.unshift(unsubmitted);
+  assert.deepEqual(
+    suggest().map((item) => item.answer),
+    ["Built Python reports."],
+  );
+  assert.equal(question.answer, "");
+  assert.deepEqual(
+    answerHistory(candidate, target, { ...question, answer: "My draft" }),
+    [],
+  );
+  assert.deepEqual(
+    answerHistory(candidate, target, {
+      ...question,
+      prompt: "Describe a challenge",
+    }),
+    [],
+  );
+  assert.deepEqual(
+    answerHistory(candidate, target, { ...question, unit: "words", limit: 2 }),
+    [],
+  );
+  for (const text of [
+    "Worked at Example.",
+    "My salary is private.",
+    "Contact me@demo.org",
+  ]) {
+    entry.answer = text;
+    assert.deepEqual(suggest(), []);
+  }
+  entry.answer = "Built Python reports.";
+  entry.prompt = question.prompt = "Describe a project and your visa status";
+  assert.deepEqual(suggest(), []);
+  entry.prompt = question.prompt = "Describe a project";
+  candidate.profileVersion++;
+  assert.deepEqual(suggest(), []);
+});
+
+test("confirmed project evidence can be used without leaking private interview notes", async () => {
+  const current = structuredClone(workspace);
+  current.profile.proofs = [
+    {
+      kind: "Project",
+      title: "Deployment lab",
+      reference: "https://example.org/confirmed",
+      fact: "Built a service with Kubernetes.",
+      interview: "private example",
+      use: false,
+      confirmed: true,
+      at: new Date().toISOString(),
+    },
+  ];
+  const first = await buildKit(current, job);
+  assert.doesNotMatch(first.docs.Resume, /private example|Kubernetes/);
+  current.profile.proofs[0].use = true;
+  const second = await buildKit(current, job);
+  assert.match(second.docs.Resume, /Deployment lab/);
+  assert.ok(second.audit.Resume.covered.includes("Kubernetes"));
+  assert.doesNotMatch(JSON.stringify(second), /private example/);
+});
+
+test("reusable templates reorder sections, use real evidence and reject commands or invented skills", async () => {
+  const candidate = structuredClone(workspace);
+  const pack = templateSchema.parse({
+    ...baseTemplate,
+    priority: "Education",
+    cover: "To {{company}},\n\n{{interest}}\n\n{{example}}\n\n{{name}}",
+  });
+  candidate.templates = [pack];
+  candidate.activeTemplate = pack.name;
+  const kit = await buildKit(candidate, job);
+  assert.ok(
+    kit.docs.Resume.indexOf("EDUCATION") < kit.docs.Resume.indexOf("PROJECTS"),
+  );
+  assert.match(kit.docs["Cover letter"], /To Example,/);
+  assert.match(kit.docs["Cover letter"], /AWS/);
+  assert.equal(
+    templateSchema.safeParse({ ...pack, command: "execute" }).success,
+    false,
+  );
+  pack.cover += " I earned 75 awards in Kubernetes.";
+  assert.equal((await buildKit(candidate, job)).template, undefined);
+});
+
+test("a title alone is not evidence; edited skills and metrics must be verifiable", async () => {
+  const role = { ...job, title: "Kubernetes Developer" };
+  const draft = await buildKit(workspace, role);
+  assert.equal(draft.audit.Resume.covered.includes("Kubernetes"), false);
+  assert.ok(draft.audit.Resume.unsupportedTerms?.includes("Kubernetes"));
+  const edit = await buildKit(workspace, role, undefined, {
+    ...draft.docs,
+    Resume: draft.docs.Resume + "\nRan Kubernetes for 75 projects.",
+  });
+  assert.ok(edit.audit.Resume.checks.some((item) => !item.pass));
+});
+
 test("separate draft, critique and revision passes use the corrected result", async () => {
   const plan = {
     order: [0],
@@ -134,4 +249,95 @@ test("separate draft, critique and revision passes use the corrected result", as
   );
   assert.equal(result.revised.interest, "Revised");
   assert.deepEqual(result.feedback, ["Specific opening"]);
+});
+
+test("background AI needs consent, never sends forwards and preserves a truthful draft on quota or invalid output", async (context) => {
+  const original = { ...process.env };
+  context.after(() => {
+    process.env = original;
+  });
+  Object.assign(process.env, {
+    JOB_AGENT_CF_FREE_PLAN: "1",
+    JOB_AGENT_CF_ACCOUNT: "0".repeat(32),
+    JOB_AGENT_CF_TOKEN: "unit-test",
+  });
+  const candidate = structuredClone(workspace);
+  let calls = 0;
+  context.mock.method(
+    globalThis,
+    "fetch",
+    async (input: string, init: RequestInit) => {
+      calls++;
+      assert.equal(new URL(input).host, "api.cloudflare.com");
+      assert.doesNotMatch(
+        String(init.body),
+        /Fictional Candidate|demo@example/,
+      );
+      if (calls === 1) return new Response(null, { status: 429 });
+      return Response.json({
+        success: true,
+        result: { response: { order: calls === 2 ? [13] : [0] } },
+      });
+    },
+  );
+  await buildKit(candidate, job, "free", undefined, true);
+  candidate.preferences.freeAI = true;
+  await buildKit(
+    candidate,
+    { ...job, source: "Telegram" },
+    "free",
+    undefined,
+    true,
+  );
+  assert.equal(calls, 0);
+  for (const engine of [
+    "Local tailoring",
+    "Local tailoring",
+    "Free AI ranking",
+  ]) {
+    const kit = await buildKit(candidate, job, "free", undefined, true);
+    assert.equal(kit.engine, engine);
+    assert.match(kit.docs.Resume, /Built an AWS/);
+  }
+  assert.equal(calls, 3);
+});
+
+test("local model passes stay on loopback, propose edits separately and never fill attestations", async (context) => {
+  const old = { ...process.env };
+  context.after(() => {
+    process.env = old;
+  });
+  Object.assign(process.env, {
+    JOB_AGENT_OLLAMA_OFFLINE: "1",
+    JOB_AGENT_OLLAMA_MODEL: "example:small",
+  });
+  const draft = {
+    order: [0],
+    summary: "A background in Python.",
+    interest: "Interested in the developer team.",
+    contribution: "I would like to contribute.",
+    answers: [{ index: 0, text: "Not a valid answer" }],
+  };
+  const responses = [
+    draft,
+    { corrections: ["Use specific evidence"], risks: [] },
+    draft,
+  ];
+  context.mock.method(
+    globalThis,
+    "fetch",
+    async (url: string, options: RequestInit) => {
+      assert.equal(url, "http://127.0.0.1:11434/api/chat");
+      assert.equal(new Headers(options.headers).has("authorization"), false);
+      return Response.json({
+        done: true,
+        message: { content: JSON.stringify(responses.shift()) },
+      });
+    },
+  );
+  const kit = await buildKit(workspace, job, "offline");
+  assert.equal(kit.suggestions?.length, 2);
+  assert.doesNotMatch(kit.docs.Resume, /A background in Python/);
+  assert.equal(kit.docs.questions[0].answer, "");
+  assert.equal(responses.length, 0);
 });

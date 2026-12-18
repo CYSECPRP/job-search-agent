@@ -1,4 +1,5 @@
-import { indiaEligibility } from "./eligibility.ts";
+import { earlyCareer, indiaEligibility } from "./eligibility.ts";
+import { payRange } from "./compensation.ts";
 import {
   split,
   type Listing,
@@ -42,7 +43,7 @@ export const termsIn = (text: string, custom = "") =>
     contains(text, term),
   );
 export const sensitive = (text: string) =>
-  /visa|sponsor|authori[sz]|citizen|salary|compensation|relocate|gender|ethnic|race\b|disab|veteran|age\b|background check|notice period|consent|certify|attest|work permit|criminal|years of|eligible|legally|identity|religion/i.test(
+  /visa|sponsor|authori[sz]|citizen|salary|compensation|relocat|gender|ethnic|\brace\b|disab|veteran|\bage\b|background check|notice period|consent|certify|attest|work permit|criminal|years of|eligible|legally|identity|religion|password|passcode|\botp\b|\bpin\b|account number|aadhaar|passport|\bssn\b|bank|medical|signature|secret|token|date of birth|nationality|marital status/i.test(
     text,
   );
 
@@ -81,6 +82,38 @@ export function evidenceLines(text: string) {
   return text.split(/\r?\n/).filter((line) => !notEvidence.test(line));
 }
 
+export function candidateFacts(profile: Profile) {
+  const extra = (profile.proofs ?? []).flatMap((proof) => {
+    if (
+      !proof.confirmed ||
+      !proof.use ||
+      proof.kind === "Interview story" ||
+      !evidenceLines(proof.fact).length ||
+      warnings(proof.fact).length
+    )
+      return [];
+    if (proof.kind === "Project") {
+      const link = /^https:\/\/[\w.-]+\/[\w./-]+$/.test(proof.reference)
+        ? ` | ${proof.reference}`
+        : "";
+      return [`Projects\n${proof.title}${link}\n- ${proof.fact}`];
+    }
+    return [
+      proof.kind === "Skill"
+        ? `Skills\n${proof.title}: ${proof.fact}`
+        : `Achievements\n- ${proof.title}: ${proof.fact}`,
+    ];
+  });
+  const start = profile.cv.search(/^education\s*:?\s*$/im);
+  const base =
+    profile.layout !== "letter-v1"
+      ? profile.cv
+      : start === -1
+        ? ""
+        : profile.cv.slice(start);
+  return [base, ...extra].join("\n\n");
+}
+
 export function evaluate(
   job: Listing & { closed?: boolean },
   profile: Profile,
@@ -88,16 +121,50 @@ export function evaluate(
   now = Date.now(),
 ) {
   const full = `${job.title}\n${job.description}`;
-  const lines = profile.confirmed ? evidenceLines(profile.cv) : [];
+  const lines = profile.confirmed
+    ? evidenceLines(candidateFacts(profile)).filter(
+        (line) =>
+          !/^product, research & technical skills\s*:?$/i.test(line.trim()),
+      )
+    : [];
+  let context = "";
+  const sentences = full.split(/[\n!?]+|\.\s+/).map((line) => {
+    if (
+      /^(?:preferred|optional|nice to have|bonus)(?: skills| qualifications)?\s*:?$/i.test(
+        line.trim(),
+      )
+    )
+      context = "Preferred section";
+    else if (
+      /^(?:required|requirements|minimum|essential|must have)(?: skills| qualifications)?\s*:?$/i.test(
+        line.trim(),
+      )
+    )
+      context = "Required section";
+    else if (/^[\w &/]{2,50}:$/.test(line.trim())) context = "";
+    const basis = /nice to have|bonus|prefer|a plus|desirable|optional/i.test(
+      line,
+    )
+      ? "Preferred wording"
+      : /\bmust\b|requir(?:e[ds]?|ement)|mandatory|essential/i.test(line)
+        ? "Required wording"
+        : context || "Estimated";
+    return { sentence: line.trim(), basis };
+  });
   const requirements = termsIn(full, preferences.keywords).map((skill) => {
-    const sentence =
-      full.split(/[\n!?]+|\.\s+/).find((line) => contains(line, skill)) ?? "";
+    const hits = sentences.filter((item) => contains(item.sentence, skill));
+    const { sentence, basis } = hits.find((item) =>
+      item.basis.startsWith("Required"),
+    ) ??
+      hits.find((item) => item.basis !== "Estimated") ??
+      hits[0] ?? { sentence: "", basis: "Estimated" };
     const evidence = lines.find((line) => contains(line, skill)) ?? "";
     return {
       skill,
       sentence,
       evidence,
-      optional: /nice to have|bonus|prefer|a plus|desirable/i.test(sentence),
+      basis,
+      optional: basis.startsWith("Preferred"),
       exact: literal(evidence, skill),
     };
   });
@@ -105,6 +172,41 @@ export function evaluate(
   const gaps = requirements.filter((term) => !term.evidence);
   const conflicts: string[] = [];
   const checks: string[] = [];
+  if (
+    preferences.needsSponsor &&
+    /\b(?:no (?:visa )?sponsorship|(?:visa )?sponsorship (?:is )?(?:unavailable|not (?:offered|provided|available))|(?:cannot|can't|will not|unable to) (?:provide (?:visa )?)?sponsor|without (?:the need for )?(?:visa )?sponsorship)\b/i.test(
+      full,
+    )
+  )
+    conflicts.push("Required sponsorship unavailable");
+  const languages = split(preferences.languages ?? "");
+  if (languages.length)
+    for (const language of [
+      "English",
+      "Hindi",
+      "German",
+      "French",
+      "Spanish",
+      "Portuguese",
+      "Dutch",
+      "Swedish",
+      "Japanese",
+      "Korean",
+      "Mandarin",
+      "Italian",
+      "Danish",
+      "Arabic",
+    ]) {
+      const required = new RegExp(
+        `(?:\\b${language} (?:fluency |proficiency )?(?:is )?(?:required|mandatory|essential)|(?:must (?:speak|know|be fluent in)|requires?(?: fluency in)?) ${language}\\b)`,
+        "i",
+      );
+      if (
+        required.test(full) &&
+        !languages.some((known) => literal(known, language))
+      )
+        conflicts.push(`Required language: ${language}`);
+    }
   const places = split(preferences.places);
   const india = preferences.remoteIndia
     ? indiaEligibility(
@@ -133,7 +235,12 @@ export function evaluate(
     );
   if (preferences.modes.length && !preferences.modes.includes(job.mode))
     (job.mode === "Unspecified" ? checks : conflicts).push("Work arrangement");
-  if (preferences.types.length && !preferences.types.includes(job.type))
+  const stage = preferences.earlyTech && earlyCareer(job);
+  if (
+    preferences.types.length &&
+    !preferences.types.includes(job.type) &&
+    !(stage && preferences.types.includes(stage))
+  )
     (job.type === "Unspecified" ? checks : conflicts).push("Employment type");
   if (
     split(preferences.excluded).some(
@@ -161,23 +268,16 @@ export function evaluate(
   if (/fixed.term|\d+[- ]month contract/i.test(full))
     checks.push("Fixed-term role");
   if (preferences.salary) {
-    const amount = job.salary
-      .replaceAll(",", "")
-      .match(
-        /(?:INR|Rs\.?|\u20b9)\s*(\d+(?:\.\d+)?)(?:\s*(?:-|to)\s*(?:INR|Rs\.?|\u20b9)?\s*(\d+(?:\.\d+)?))?\s*(k|lakh|lpa)?/i,
-      );
-    if (!amount || !/year|annual|lpa|month/i.test(job.salary))
-      checks.push("Pay not comparable");
-    else {
-      const yearly =
-        Number(amount[2] || amount[1]) *
-        (/^k$/i.test(amount[3]) ? 1000 : amount[3] ? 100000 : 1) *
-        (/month/i.test(job.salary) ? 12 : 1);
-      if (yearly < preferences.salary) conflicts.push("Below salary floor");
-    }
+    const amount = payRange(job.salary);
+    if (!amount || amount.currency !== "INR") checks.push("Pay not comparable");
+    else if (amount.high < preferences.salary)
+      conflicts.push("Below salary floor");
+    else if (amount.low < preferences.salary)
+      checks.push("Pay range crosses your salary floor");
   }
   const roles = split(preferences.roles);
   const titleMatch =
+    !!stage ||
     !roles.length ||
     roles.some((role) => job.title.toLowerCase().includes(role.toLowerCase()));
   const weight = (terms: typeof requirements) =>

@@ -13,10 +13,16 @@ import {
   List,
   Plus,
   Radar,
+  Pause,
+  Play,
+  RotateCcw,
+  Trash2,
+  X,
   Upload,
 } from "lucide-react";
 import { hasApplied, pending } from "../domain/application.ts";
 import { evaluate } from "../domain/evaluation.ts";
+import { retrospective } from "../domain/coach.ts";
 import {
   day,
   followUp,
@@ -25,12 +31,14 @@ import {
   stages,
   type Job,
   type Stage,
+  type TaskInput,
   type Workspace,
 } from "../domain/workspace.ts";
 import {
   Button,
   dateLabel,
   Empty,
+  Field,
   FitLabel,
   IconButton,
   Logo,
@@ -38,7 +46,7 @@ import {
   Select,
   useApp,
 } from "./shared";
-import { JobActions } from "./follow";
+import { CalendarFile, JobActions } from "./follow";
 
 const tracked = (job: Job) => !["New", "Saved", "Hidden"].includes(job.stage);
 const appliedOn = (job: Job) =>
@@ -97,6 +105,15 @@ function offline(workspace: Workspace) {
   const charset = report.createElement("meta");
   charset.setAttribute("charset", "utf-8");
   report.head.prepend(charset);
+  const stats = retrospective(workspace);
+  const digest = report.createElement("p");
+  digest.textContent = `${stats.sent} applied / ${stats.advanced} advanced / ${stats.stale} awaiting replies after 30 days. ${stats.calibration}`;
+  report.body.append(digest);
+  for (const [source, count] of stats.channels) {
+    const paragraph = report.createElement("p");
+    paragraph.textContent = `${source}: ${count.sent} sent, ${count.advanced} advanced, ${count.rejected} rejected.`;
+    report.body.append(paragraph);
+  }
   const table = report.createElement("table");
   const rows = [
     ["Employer", "Role", "Stage", "Applied", "Deadline", "Last event"],
@@ -148,6 +165,206 @@ function JobTitle({ job }: { job: Job }) {
   );
 }
 
+function TaskInbox() {
+  const {
+    data: { workspace },
+    busy,
+    run,
+    navigate,
+  } = useApp();
+  const [state, setState] = useState("Open");
+  const [title, setTitle] = useState("");
+  const [detail, setDetail] = useState("");
+  const [category, setCategory] = useState<TaskInput["category"]>("Review");
+  const [due, setDue] = useState(iso().slice(0, 10));
+  const [job, setJob] = useState("");
+  const all = workspace.tasks ?? [];
+  const shown = all
+    .filter((task) => task.state === state)
+    .sort((left, right) =>
+      (left.due || "9999").localeCompare(right.due || "9999"),
+    );
+  return (
+    <section className="stack divider">
+      <div className="row between">
+        <h2>Task inbox</h2>
+        <small>
+          {all.filter((item) => item.state === "Done").length} completed /{" "}
+          {all.length}
+        </small>
+      </div>
+      <details>
+        <summary>Add a task</summary>
+        <form
+          className="form-grid py-3"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            if (
+              await run({
+                action: "planTasks",
+                items: [
+                  { title, detail, due, category, job: job || undefined },
+                ],
+              })
+            ) {
+              setTitle("");
+              setDetail("");
+              setState("Open");
+            }
+          }}
+        >
+          <Field label="Task title" full>
+            <input
+              required
+              value={title}
+              maxLength={250}
+              onChange={(event) => setTitle(event.target.value)}
+            />
+          </Field>
+          <Field label="Category">
+            <Select
+              label="Task category"
+              options={[
+                "Research",
+                "Review",
+                "Project",
+                "Practice",
+                "Training",
+                "Follow-up",
+              ]}
+              value={category}
+              onChange={(value) => setCategory(value as TaskInput["category"])}
+            />
+          </Field>
+          <Field label="Due date">
+            <input
+              type="date"
+              value={due}
+              onChange={(event) => setDue(event.target.value)}
+            />
+          </Field>
+          <Field label="Related job" full>
+            <select
+              value={job}
+              onChange={(event) => setJob(event.target.value)}
+            >
+              <option value="">Personal</option>
+              {workspace.jobs.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.title} / {item.company}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Details" full>
+            <textarea
+              rows={3}
+              value={detail}
+              maxLength={1200}
+              onChange={(event) => setDetail(event.target.value)}
+            />
+          </Field>
+          <Button primary icon={Plus} disabled={!!busy || !title.trim()} submit>
+            Save task
+          </Button>
+        </form>
+      </details>
+      <div className="queue-switch">
+        {["Open", "Paused", "Done", "Dismissed"].map((filter) => (
+          <button
+            key={filter}
+            aria-pressed={state === filter}
+            onClick={() => setState(filter)}
+          >
+            {filter} <b>{all.filter((item) => item.state === filter).length}</b>
+          </button>
+        ))}
+      </div>
+      {!!shown.length && (
+        <div className="data-list personal-tasks">
+          {shown.map((task) => {
+            const record = workspace.jobs.find((item) => item.id === task.job);
+            const change = (
+              value: "Open" | "Paused" | "Done" | "Dismissed" | "Remove",
+            ) => void run({ action: "taskState", task: task.id, state: value });
+            return (
+              <div key={task.id} className="data-row">
+                <div>
+                  <strong>{task.title}</strong>
+                  <small>
+                    {" "}
+                    / {task.category} / {task.due || "Unscheduled"}
+                  </small>
+                  <p>{task.detail}</p>
+                </div>
+                <div className="actions compact">
+                  {record && task.due && (
+                    <CalendarFile
+                      job={record}
+                      title={task.title}
+                      time={`${task.due}T10:00`}
+                    />
+                  )}
+                  {record && (
+                    <IconButton
+                      label="Open related job"
+                      icon={ArrowRight}
+                      onClick={() =>
+                        navigate(
+                          hasApplied(record) ? "tracker" : "matches",
+                          record.id,
+                        )
+                      }
+                    />
+                  )}
+                  {state === "Open" ? (
+                    <>
+                      <IconButton
+                        label="Complete task"
+                        icon={CheckCheck}
+                        disabled={!!busy}
+                        onClick={() => change("Done")}
+                      />
+                      <IconButton
+                        label="Pause task"
+                        icon={Pause}
+                        disabled={!!busy}
+                        onClick={() => change("Paused")}
+                      />
+                    </>
+                  ) : (
+                    <IconButton
+                      label="Reopen task"
+                      icon={state === "Paused" ? Play : RotateCcw}
+                      disabled={!!busy}
+                      onClick={() => change("Open")}
+                    />
+                  )}
+                  {state === "Dismissed" ? (
+                    <IconButton
+                      label="Delete dismissed task"
+                      icon={Trash2}
+                      disabled={!!busy}
+                      onClick={() => change("Remove")}
+                    />
+                  ) : (
+                    <IconButton
+                      label="Dismiss task"
+                      icon={X}
+                      disabled={!!busy}
+                      onClick={() => change("Dismissed")}
+                    />
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function Today() {
   const {
     data: { workspace },
@@ -155,6 +372,7 @@ export function Today() {
     navigate,
   } = useApp();
   const now = Date.now();
+  const digest = retrospective(workspace, now);
   const tasks: { job: Job; label: string; due: string; onClick: () => void }[] =
     [];
   for (const job of workspace.jobs) {
@@ -232,6 +450,26 @@ export function Today() {
           Set up master profile
         </Button>
       )}
+      <h3>Last seven days</h3>
+      <div className="measurements">
+        <div>
+          <small>Roles drafted</small>
+          <strong>{digest.reviewed}</strong>
+        </div>
+        <div>
+          <small>Applications</small>
+          <strong>{digest.week}</strong>
+        </div>
+        <div>
+          <small>Interviews reached</small>
+          <strong>{digest.weekInterviews}</strong>
+        </div>
+        <div>
+          <small>Awaiting reply over 30 days</small>
+          <strong>{digest.stale}</strong>
+        </div>
+      </div>
+      <TaskInbox />
       {tasks.length ? (
         <div className="data-list">
           {tasks
@@ -476,6 +714,7 @@ export function Insights() {
     open,
   } = useApp();
   const applicants = workspace.jobs.filter(hasApplied);
+  const retrospectiveData = retrospective(workspace);
   const total = applicants.length;
   const replied = applicants.filter((job) =>
     [
@@ -535,6 +774,57 @@ export function Insights() {
               </div>
             ))}
           </div>
+          <h2>Outcome review</h2>
+          <div className="measurements">
+            <div>
+              <small>Advanced to assessment or further</small>
+              <strong>
+                {retrospectiveData.advanced} / {total}
+              </strong>
+            </div>
+            <div>
+              <small>Median response</small>
+              <strong>
+                {retrospectiveData.replyDays === undefined
+                  ? "No data"
+                  : `${retrospectiveData.replyDays} days`}
+              </strong>
+            </div>
+            <div>
+              <small>Median rejection</small>
+              <strong>
+                {retrospectiveData.rejectionDays === undefined
+                  ? "No data"
+                  : `${retrospectiveData.rejectionDays} days`}
+              </strong>
+            </div>
+          </div>
+          <h3>Fit when submitted / {retrospectiveData.scored} recorded</h3>
+          <div className="data-list">
+            {retrospectiveData.bands.map((band) => (
+              <div className="data-row" key={band.label}>
+                <strong>{band.label}%</strong>
+                <span>{band.sent} sent</span>
+                <span>{band.advanced} advanced</span>
+              </div>
+            ))}
+          </div>
+          <p>{retrospectiveData.calibration}</p>
+          {!!retrospectiveData.patterns.length && (
+            <>
+              <h3>Missing evidence in rejected applications</h3>
+              <div className="tag-set">
+                {retrospectiveData.patterns
+                  .slice(0, 15)
+                  .map(([skill, count]) => (
+                    <span className="tag" key={skill}>
+                      {skill} / {count}
+                    </span>
+                  ))}
+              </div>
+              <small>Observed gaps, not confirmed reasons for rejection.</small>
+            </>
+          )}
           <h2>Outcomes by fit</h2>
           <p className="muted">
             Current profile estimates, not historical scores.{" "}
@@ -581,6 +871,14 @@ export function Insights() {
             {[...new Set(applicants.map((job) => job.source))].map((source) => (
               <div className="data-row" key={source}>
                 <strong>{source}</strong>
+                <span>
+                  {
+                    retrospectiveData.channels.find(
+                      ([key]) => key === source,
+                    )?.[1].advanced
+                  }{" "}
+                  advanced
+                </span>
                 <span>
                   {applicants.filter((job) => job.source === source).length}{" "}
                   submitted

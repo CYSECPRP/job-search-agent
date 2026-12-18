@@ -34,8 +34,13 @@ import {
   X,
 } from "lucide-react";
 import { evaluate, type Fit } from "../domain/evaluation.ts";
-import { companyComparables, roleReport } from "../domain/report.ts";
-import { hasApplied, pending } from "../domain/application.ts";
+import {
+  companyComparables,
+  decisionBrief,
+  roleReport,
+} from "../domain/report.ts";
+import { hasApplied, inboxStage, pending } from "../domain/application.ts";
+import { securityTie } from "../domain/eligibility.ts";
 import {
   age,
   Button,
@@ -49,6 +54,7 @@ import {
   Logo,
   Modal,
   Save,
+  saveBlob,
   Select,
   useApp,
   type Tab,
@@ -90,13 +96,16 @@ export function Board() {
   const [filters, setFilters] = useState(emptyFilters);
   const [sort, setSort] = useState("Best match");
   const saved = view === "saved";
-  const manualView = view !== "matches" && !saved;
+  const approvals = view === "approvals";
+  const [queue, setQueue] = useState("All");
+  const manualView = view !== "matches" && !saved && !approvals;
   const filter = (change: Partial<typeof emptyFilters>) => {
     setFilters({ ...filters, ...change });
     if (jobId) navigate(view);
   };
   const reset = () => {
     setFilters(emptyFilters);
+    setQueue("All");
     setQuery("");
     navigate(view);
   };
@@ -104,6 +113,10 @@ export function Board() {
     ([key, value]) => filters[key as keyof typeof filters] !== value,
   );
   const pool = workspace.jobs.filter((job) => {
+    if (approvals)
+      return (
+        !!inboxStage(job) && (queue === "All" || inboxStage(job) === queue)
+      );
     if (filters.hidden) return job.stage === "Hidden";
     if (job.stage === "Hidden") return false;
     if (saved) return job.saved;
@@ -155,21 +168,28 @@ export function Board() {
       );
     if (sort === "Company")
       return left.job.company.localeCompare(right.job.company);
-    return right.fit.score - left.fit.score;
+    return (
+      right.fit.score - left.fit.score ||
+      securityTie(right.job.title) - securityTie(left.job.title)
+    );
   });
   const current = ranked.find((item) => item.job.id === jobId) ?? ranked[0];
-  const title = filters.hidden
-    ? "Hidden jobs"
-    : saved
-      ? "Saved jobs"
-      : manualView
-        ? "Application details"
-        : "Job matches";
+  const title = approvals
+    ? "Approval inbox"
+    : filters.hidden
+      ? "Hidden jobs"
+      : saved
+        ? "Saved jobs"
+        : manualView
+          ? "Application details"
+          : "Live jobs";
   const prefs = workspace.preferences;
   const scope = [
     prefs.places || "All locations",
     prefs.remoteIndia ? "India-eligible remote" : "",
-    prefs.types.join(" & ") || "All roles",
+    prefs.earlyTech
+      ? "Technology / Early career"
+      : prefs.types.join(" & ") || "All roles",
   ].filter(Boolean);
   return (
     <section className={`board ${jobId && current ? "has-selection" : ""}`}>
@@ -179,24 +199,62 @@ export function Board() {
             <h1>
               {title} <span className="title-count">{ranked.length}</span>
             </h1>
-            <button
-              className="scope"
-              onClick={() => open("preferences")}
-              title="Edit search preferences"
-            >
-              {scope.map((part) => (
-                <span key={part}>{part}</span>
-              ))}
-              <FilePenLine size={13} />
-            </button>
+            {approvals ? (
+              <p className="muted">
+                {prefs.autoDraft
+                  ? "Automatic preparation"
+                  : "Manual preparation"}{" "}
+                / Individual approval
+              </p>
+            ) : (
+              <button
+                className="scope"
+                onClick={() => open("preferences")}
+                title="Edit search preferences"
+              >
+                {scope.map((part) => (
+                  <span key={part}>{part}</span>
+                ))}
+                <FilePenLine size={13} />
+              </button>
+            )}
           </div>
           <div className="actions">
-            {manualView ? (
+            {approvals ? (
+              <Button
+                icon={SlidersHorizontal}
+                onClick={() => open("preferences")}
+              >
+                Preferences
+              </Button>
+            ) : manualView ? (
               <Button icon={ArrowLeft} onClick={() => navigate(view)}>
                 Back to {view}
               </Button>
             ) : (
               <>
+                {view === "matches" && (
+                  <button
+                    className="source-status"
+                    onClick={() => open("scan")}
+                    title="Source health"
+                  >
+                    <span
+                      className={
+                        Object.values(workspace.feeds ?? {}).some(
+                          (feed) => feed.failures,
+                        )
+                          ? "attention"
+                          : workspace.lastScan
+                            ? "healthy"
+                            : ""
+                      }
+                    />
+                    {workspace.lastScan
+                      ? `Scanned ${age(workspace.lastScan).toLowerCase()}`
+                      : `${prefs.boards.length} boards`}
+                  </button>
+                )}
                 <Button icon={Plus} onClick={() => open("add")}>
                   Add job
                 </Button>
@@ -214,42 +272,70 @@ export function Board() {
           </div>
         </div>
         <div className="filters">
-          <div className="filter-options">
-            <Select
-              label="Location"
-              value={filters.location}
-              options={["Location", ...locations]}
-              onChange={(location) => filter({ location })}
-            />
-            <Select
-              label="Work mode"
-              value={filters.mode}
-              options={["Work mode", ...modeOptions]}
-              onChange={(mode) => filter({ mode })}
-            />
-            <Select
-              label="Job type"
-              value={filters.type}
-              options={["Job type", ...contracts]}
-              onChange={(type) => filter({ type })}
-            />
-            <Select
-              label="Minimum match"
-              value={filters.score}
-              options={options}
-              onChange={(score) => filter({ score })}
-            />
-            <button
-              className={`filter-more${filtered ? " active" : ""}`}
-              onClick={() => open("filters")}
-            >
-              <SlidersHorizontal size={15} />
-              Filters
-            </button>
-            {(filtered || query) && (
-              <IconButton icon={X} label="Clear filters" onClick={reset} />
-            )}
-          </div>
+          {approvals ? (
+            <div className="queue-switch" aria-label="Approval status">
+              {["All", "For review", "Preparing", "Needs attention"].map(
+                (stage) => (
+                  <button
+                    key={stage}
+                    aria-pressed={queue === stage}
+                    onClick={() => {
+                      setQueue(stage);
+                      navigate(view);
+                    }}
+                  >
+                    {stage}{" "}
+                    <b>
+                      {
+                        workspace.jobs.filter((job) =>
+                          stage === "All"
+                            ? !!inboxStage(job)
+                            : inboxStage(job) === stage,
+                        ).length
+                      }
+                    </b>
+                  </button>
+                ),
+              )}
+            </div>
+          ) : (
+            <div className="filter-options">
+              <Select
+                label="Location"
+                value={filters.location}
+                options={["Location", ...locations]}
+                onChange={(location) => filter({ location })}
+              />
+              <Select
+                label="Work mode"
+                value={filters.mode}
+                options={["Work mode", ...modeOptions]}
+                onChange={(mode) => filter({ mode })}
+              />
+              <Select
+                label="Job type"
+                value={filters.type}
+                options={["Job type", ...contracts]}
+                onChange={(type) => filter({ type })}
+              />
+              <Select
+                label="Minimum match"
+                value={filters.score}
+                options={options}
+                onChange={(score) => filter({ score })}
+              />
+              <button
+                className={`filter-more${filtered ? " active" : ""}`}
+                onClick={() => open("filters")}
+              >
+                <SlidersHorizontal size={15} />
+                Filters
+              </button>
+              {(filtered || query) && (
+                <IconButton icon={X} label="Clear filters" onClick={reset} />
+              )}
+            </div>
+          )}
           <div className="sort">
             <ArrowDownWideNarrow size={15} />
             <Select
@@ -279,7 +365,7 @@ export function Board() {
                     <strong>{job.title}</strong>
                     <span className="employer">
                       {job.company}
-                      {workspace.sample && <small> · {job.source}</small>}
+                      <small> · {job.source}</small>
                     </span>
                   </span>
                   <span className="result-meta">
@@ -295,8 +381,11 @@ export function Board() {
                   </span>
                   <span className="result-bottom">
                     <FitLabel score={fit.score} />
-                    <span className="job-kind">
-                      {job.stage === "New" ? job.type : job.stage}
+                    <span
+                      className={`job-kind ${inboxStage(job) === "Needs attention" ? "attention" : ""}`}
+                    >
+                      {inboxStage(job) ||
+                        (job.stage === "New" ? job.type : job.stage)}
                     </span>
                     <span className="age">
                       {age(job.published || job.added)}
@@ -312,13 +401,19 @@ export function Board() {
       ) : (
         <Empty
           icon={saved ? Bookmark : ScanSearch}
-          title={saved ? "No saved roles here" : "No matches here yet"}
+          title={
+            approvals
+              ? "No applications in this queue"
+              : saved
+                ? "No saved roles here"
+                : "No matches here yet"
+          }
         >
           {query || filtered ? (
             <Button icon={RefreshCw} onClick={reset}>
               Clear filters
             </Button>
-          ) : saved ? (
+          ) : saved || approvals ? (
             <Button onClick={() => navigate("matches")}>Browse matches</Button>
           ) : (
             <div className="actions">
@@ -416,9 +511,58 @@ export function ScanDialog() {
     setQuery,
   } = useApp();
   const prefs = workspace.preferences;
+  const [issuesOnly, setIssuesOnly] = useState(false);
   const live = workspace.jobs.filter(
-    (job) => job.board && !hasApplied(job) && job.stage !== "Hidden",
+    (job) =>
+      (job.board || job.source === "Career-Ops Map") &&
+      !hasApplied(job) &&
+      !job.closed &&
+      job.stage !== "Hidden",
   );
+  const sources = [
+    ...prefs.boards.map((board) => ({
+      key: `${board.provider}:${board.slug}`,
+      name: board.slug,
+      detail: board.provider,
+    })),
+    ...(prefs.catalog
+      ? [
+          {
+            key: "Map",
+            name: "Career-Ops Map",
+            detail: `${prefs.catalog.query} / ${prefs.catalog.country}`,
+          },
+        ]
+      : []),
+    ...(prefs.readExports
+      ? [{ key: "Exports", name: "Private import folder", detail: "Read-only" }]
+      : []),
+  ].map((source) => {
+    const feed = workspace.feeds?.[source.key];
+    const more = source.key === "Map" && !!workspace.mapPage?.cursor;
+    const partial = !!(feed?.offset || feed?.skipped || feed?.deferred || more);
+    const roles = live.filter((job) =>
+      job.board
+        ? `${job.board.provider}:${job.board.slug}` === source.key
+        : source.key === "Map",
+    );
+    const review = roles.filter(
+      (job) =>
+        job.incomplete ||
+        job.missingSince ||
+        job.automation?.state === "review",
+    ).length;
+    return {
+      ...source,
+      feed,
+      more,
+      partial,
+      tracked: roles.length,
+      review,
+      attention: !feed || !!feed.failures || partial || !!review,
+    };
+  });
+  const issues = sources.filter((source) => source.attention);
   const latest = live.sort((left, right) =>
     right.added.localeCompare(left.added),
   )[0];
@@ -426,20 +570,117 @@ export function ScanDialog() {
     <Modal title="Search employer boards">
       <div className="stack">
         <div>
-          <h3>{prefs.roles || "All job titles"}</h3>
+          <h3>
+            {prefs.earlyTech
+              ? "Technology internships and graduates"
+              : prefs.roles || "All job titles"}
+          </h3>
           <p className="muted">
             {prefs.places || "All locations"} /{" "}
             {prefs.types.join(" & ") || "All roles"}
           </p>
         </div>
-        <div className="tag-set">
-          {prefs.boards.map((board) => (
-            <span className="tag" key={`${board.provider}.${board.slug}`}>
-              {board.slug} / {board.provider}
-            </span>
-          ))}
+        {sources.length > 0 && (
+          <div className="row between">
+            <strong>Sources ({sources.length})</strong>
+            <CheckField
+              label={`Needs attention (${issues.length})`}
+              checked={issuesOnly}
+              onChange={setIssuesOnly}
+            />
+          </div>
+        )}
+        <div className="source-list">
+          {(issuesOnly ? issues : sources).map(
+            ({ key, name, detail, feed, more, partial, tracked, review }) => {
+              const paused =
+                !!feed?.retry && Date.parse(feed.retry) > Date.now();
+              const counts =
+                feed?.count === undefined
+                  ? ""
+                  : `${feed.added ?? 0} new / ${feed.count} listed`;
+              return (
+                <div className="row between" key={key}>
+                  <div>
+                    <strong>{name}</strong>
+                    <small> / {detail}</small>
+                    {feed && (
+                      <p className="muted">
+                        Checked {age(feed.checked)}
+                        {counts ? ` / ${counts}` : ""}
+                      </p>
+                    )}
+                    {!!tracked && (
+                      <p>
+                        {tracked} tracked / {review} need review
+                      </p>
+                    )}
+                    {feed?.issue && <p>{feed.issue}</p>}
+                    {paused && feed?.retry && (
+                      <small>
+                        Retry after {new Date(feed.retry).toLocaleString()}
+                      </small>
+                    )}
+                    {!!feed?.duplicates && (
+                      <p>{feed.duplicates} already tracked</p>
+                    )}
+                    {!!feed?.skipped && (
+                      <p>
+                        {feed.skipped}{" "}
+                        {key === "Exports"
+                          ? "files skipped or deferred"
+                          : "listings skipped"}
+                      </p>
+                    )}
+                    {!!feed?.deferred && (
+                      <p>{feed.deferred} deferred at capacity</p>
+                    )}
+                    {feed?.exclusions &&
+                      !!Object.keys(feed.exclusions).length && (
+                        <details>
+                          <summary>Filtered roles</summary>
+                          {Object.entries(feed.exclusions).map(
+                            ([reason, count]) => (
+                              <p key={reason}>
+                                {reason}: {count}
+                              </p>
+                            ),
+                          )}
+                        </details>
+                      )}
+                    {!!feed?.offset && (
+                      <small>Continuing at row {feed.offset + 1}</small>
+                    )}
+                    {more && (
+                      <Button
+                        loading={busy === "moreMap"}
+                        disabled={!!busy || paused}
+                        onClick={() => void run({ action: "moreMap" })}
+                      >
+                        Next page
+                      </Button>
+                    )}
+                  </div>
+                  <span
+                    className={`tag ${!feed ? "" : feed.failures || partial ? "attention" : "yes"}`}
+                  >
+                    {!feed
+                      ? "Not checked"
+                      : paused
+                        ? "Paused"
+                        : feed.failures
+                          ? "Unavailable"
+                          : partial
+                            ? "Partial"
+                            : "Checked"}
+                  </span>
+                </div>
+              );
+            },
+          )}
+          {issuesOnly && !issues.length && <p>No sources need attention.</p>}
         </div>
-        {!prefs.boards.length && (
+        {!prefs.boards.length && !prefs.catalog && !prefs.readExports && (
           <p className="warning">
             No employer boards selected. Use an enabled board or paste a
             posting.
@@ -471,7 +712,9 @@ export function ScanDialog() {
             icon={Radar}
             primary
             loading={busy === "scan"}
-            disabled={!prefs.boards.length}
+            disabled={
+              !prefs.boards.length && !prefs.catalog && !prefs.readExports
+            }
             onClick={() => void run({ action: "scan" }, "Scan complete")}
           >
             {busy === "scan" ? "Searching" : "Run search"}
@@ -623,6 +866,25 @@ function JobDetail({ job, fit }: Ranked) {
         ))}
       </div>
       <div className="job-scroll" key={tab}>
+        {(job.source === "Telegram" || job.incomplete) && !kit && (
+          <Button
+            icon={FilePenLine}
+            className="mb-3"
+            onClick={() => open("update", job.id)}
+          >
+            {job.incomplete
+              ? "Complete job details"
+              : "Check forwarded details"}
+          </Button>
+        )}
+        {job.automation?.reason && (
+          <div className="warning mb-3">
+            {job.automation.reason}
+            {job.automation.retry
+              ? ` Next attempt: ${new Date(job.automation.retry).toLocaleTimeString()}`
+              : ""}
+          </div>
+        )}
         {tab === "Overview" && (
           <>
             {workspace.profile.confirmed ? (
@@ -662,7 +924,7 @@ function JobDetail({ job, fit }: Ranked) {
               </Button>
             )}
             <Alerts fit={fit} />
-            <Description text={job.description} />
+            {!job.incomplete && <Description text={job.description} />}
           </>
         )}
         {tab === "Match report" && <MatchReport fit={fit} job={job} />}
@@ -676,6 +938,19 @@ function JobDetail({ job, fit }: Ranked) {
               <p>
                 {kit.engine} · {dateLabel(kit.created)}
               </p>
+              {kit.letter && (
+                <span
+                  className={
+                    kit.letter.engine === "pdfLaTeX" &&
+                    kit.audit.Resume.checks.every((check) => check.pass)
+                      ? "tag yes"
+                      : "tag attention"
+                  }
+                >
+                  {kit.letter.engine} / {kit.audit.Resume.pages} Letter page /{" "}
+                  {kit.letter.digest.slice(0, 12)}
+                </span>
+              )}
               {kit.feedback.map((note, index) => (
                 <p key={index}>{note}</p>
               ))}
@@ -705,6 +980,19 @@ function JobDetail({ job, fit }: Ranked) {
         {tab === "Activity" && (
           <div className="stack">
             <h3>Timeline</h3>
+            {job.submission && (
+              <div className="event">
+                <FileCheck2 size={16} />
+                <div>
+                  <strong>Gmail / {job.submission.state}</strong>
+                  <p>
+                    {job.submission.receipt
+                      ? `Gmail ID: ${job.submission.receipt}`
+                      : "No receipt"}
+                  </p>
+                </div>
+              </div>
+            )}
             {job.events.map((event, index) => (
               <div key={index} className="event">
                 <Clock3 size={16} />
@@ -749,9 +1037,15 @@ function JobDetail({ job, fit }: Ranked) {
           primary
           icon={kit ? FileText : Sparkles}
           disabled={!!busy}
-          onClick={() => open(kit ? "kit" : "review", job.id)}
+          onClick={() =>
+            open(job.incomplete ? "update" : kit ? "kit" : "review", job.id)
+          }
         >
-          {kit ? "Review application" : "Tailor application"}
+          {job.incomplete
+            ? "Review listing"
+            : kit
+              ? "Review application"
+              : "Tailor application"}
         </Button>
       </div>
     </article>
@@ -795,6 +1089,7 @@ function MatchReport({ fit, job }: Ranked) {
   const { profile } = workspace;
   const { criteria, goals, adjacent } = roleReport(job, profile);
   const comparisons = companyComparables(workspace, job);
+  const brief = decisionBrief(workspace, job, fit);
   const report =
     job.analysis?.description === job.description &&
     job.analysis.profileVersion === workspace.profileVersion
@@ -808,6 +1103,51 @@ function MatchReport({ fit, job }: Ranked) {
       </div>
       <Alerts fit={fit} />
       <EmployerContext job={job} />
+      <details className="decision-brief">
+        <summary>Decision brief / {brief.verdict}</summary>
+        {brief.lines.map(([label, value]) => (
+          <div key={label} className="py-2">
+            <strong>{label}</strong>
+            <p>{value}</p>
+          </div>
+        ))}
+        {brief.related.map((item) => (
+          <p key={item.job.id}>
+            {item.job.title} / {item.similarity}% JD word overlap /{" "}
+            {item.job.stage}
+          </p>
+        ))}
+        <div className="actions">
+          <Button
+            icon={FileText}
+            onClick={() =>
+              saveBlob(
+                "role-brief.md",
+                [
+                  `# ${job.title} / ${job.company}`,
+                  job.url,
+                  ...brief.lines.map(
+                    ([heading, body]) => `## ${heading}\n${body}`,
+                  ),
+                  "## Evidence",
+                  ...fit.requirements.map(
+                    (item) =>
+                      `${item.skill} (${item.basis})\nPosting: ${item.sentence}\nProfile: ${item.evidence || "No evidence"}`,
+                  ),
+                  ...(job.research?.pages ?? []).map((page) =>
+                    [page.url, ...page.excerpts].join("\n"),
+                  ),
+                ].join("\n\n"),
+              )
+            }
+          >
+            Export brief
+          </Button>
+          <Button icon={ArrowUpRight} onClick={() => open("outreach", job.id)}>
+            Contacts and outreach
+          </Button>
+        </div>
+      </details>
       <p className="muted">
         {fit.coverage}% weighted skill coverage.{" "}
         {fit.titleMatch
@@ -815,12 +1155,12 @@ function MatchReport({ fit, job }: Ranked) {
           : "Outside your target titles."}{" "}
         Fit includes preferences and is not an ATS prediction.
       </p>
-      {data.ai && (
+      {data.ai && job.source !== "Telegram" && !job.viaTelegram && (
         <details>
           <summary>AI role analysis</summary>
           <p>
             One AI call shares selected resume text, goals and the job
-            description with OpenAI.
+            description with {data.aiProvider}.
           </p>
           <Button
             loading={busy === "analyze"}
@@ -865,7 +1205,9 @@ function MatchReport({ fit, job }: Ranked) {
               {term.exact ? "" : " · synonym"}
             </strong>
             <p>{term.evidence}</p>
-            <small>Job: {term.sentence}</small>
+            <small>
+              {term.basis} / Job: {term.sentence}
+            </small>
           </div>
         </div>
       ))}
@@ -876,7 +1218,7 @@ function MatchReport({ fit, job }: Ranked) {
           <div>
             <strong>
               {term.skill}
-              {term.optional ? " · preferred" : ""}
+              {` / ${term.basis}`}
             </strong>
             <p>{term.sentence}</p>
           </div>

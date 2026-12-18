@@ -6,7 +6,7 @@ import { actions } from "../../../domain/commands.ts";
 import { Problem, type Snapshot } from "../../../domain/workspace.ts";
 import { execute, start, type Identity } from "../../../server/actions.ts";
 import { importText } from "../../../server/documents.ts";
-import { localMode, load, reserve } from "../../../server/store.ts";
+import { localMode, load, reserve, unchanged } from "../../../server/store.ts";
 import {
   connect,
   cookieName,
@@ -15,6 +15,7 @@ import {
   openGrant,
   options,
   publish,
+  syncNotion,
 } from "../../../server/notion.ts";
 
 export const runtime = "nodejs";
@@ -76,7 +77,18 @@ async function identity(request: Request): Promise<Identity> {
   } = await client.auth.getUser(auth);
   if (error || !user?.email || !user.email_confirmed_at)
     throw new Problem("Sign in with a verified email address.", 401);
-  return { owner: user.id, email: user.email, local };
+  const linked = user.identities?.find(
+    (identity) => identity.provider === "linkedin_oidc",
+  );
+  const name = linked?.identity_data?.name ?? linked?.identity_data?.full_name;
+  return {
+    owner: user.id,
+    email: user.email,
+    local,
+    linkedIn: linked
+      ? { name: typeof name === "string" ? name.slice(0, 250) : "" }
+      : undefined,
+  };
 }
 
 const json = (value: unknown, status = 200) =>
@@ -108,10 +120,17 @@ async function handle(request: Request) {
   try {
     const account = await identity(request);
     await reserve(account.owner, "Workspace", 1, 90, 10000, 60);
-    if (request.method === "GET")
+    if (request.method === "GET") {
+      const tag = request.headers.get("if-none-match")?.match(/^"(\d{1,9})"$/);
+      if (tag && (await unchanged(account.owner, Number(tag[1]))))
+        return new Response(null, {
+          status: 304,
+          headers: { "Cache-Control": "private, no-store" },
+        });
       return json({
         snapshot: await withIntegrations(account, await start(account)),
       });
+    }
     const upload = request.headers
       .get("content-type")
       ?.startsWith("multipart/form-data");
@@ -124,14 +143,19 @@ async function handle(request: Request) {
       if (!(file instanceof File)) throw new Problem("Select a resume.");
       return json({ text: await importText(file) });
     }
-    const { revision, command } = z
+    const { revision, command, reviewKey } = z
       .object({
+        reviewKey: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/)
+          .optional(),
         revision: z.number().int().nonnegative(),
         command: z.discriminatedUnion("action", [actions, notionCommands]),
       })
       .parse(await request.json());
     if (
       command.action === "notionConnect" ||
+      command.action === "notionSync" ||
       command.action === "notionPublish" ||
       command.action === "notionDisconnect"
     ) {
@@ -156,10 +180,22 @@ async function handle(request: Request) {
         process.env.JOB_AGENT_REVIEW_SECRET!,
         account.owner,
       );
+      if (command.action === "notionSync") {
+        await reserve(account.owner, "Notion sync", 1, 1, 100, 15);
+        return json({
+          notice: await syncNotion(
+            record.payload,
+            account.owner,
+            grant.key,
+            command.source,
+            command.ids,
+          ),
+        });
+      }
       await reserve(account.owner, "Notion", 1, 5, 400, 3600);
       return json({ url: await publish(record.payload, grant.key) });
     }
-    const result = await execute(account, revision, command);
+    const result = await execute(account, revision, command, reviewKey);
     if (result instanceof Response) return result;
     if (command.action === "reset" && command.scope === "all" && !account.local)
       (await cookies()).delete(cookieName);

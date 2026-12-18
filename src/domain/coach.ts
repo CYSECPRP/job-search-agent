@@ -1,6 +1,220 @@
 import { hasApplied } from "./application.ts";
 import { evaluate, type Fit } from "./evaluation.ts";
-import { type Job, type Workspace } from "./workspace.ts";
+import {
+  day,
+  iso,
+  type Job,
+  type TaskInput,
+  type Workspace,
+} from "./workspace.ts";
+import { median } from "./compensation.ts";
+
+export function developmentPlan(
+  workspace: Workspace,
+  skill: string,
+  hours: number,
+  start = Date.now(),
+): TaskInput[] {
+  const roles = workspace.jobs
+    .filter((job) => job.stage !== "Hidden" && !job.incomplete)
+    .map((job) => ({
+      job,
+      fit: evaluate(job, workspace.profile, workspace.preferences),
+    }))
+    .filter(
+      (item) =>
+        !item.fit.conflicts.length &&
+        item.fit.gaps.some((term) => term.skill === skill),
+    );
+  const top = roles.sort(
+    (left, right) =>
+      Number(right.job.saved) - Number(left.job.saved) ||
+      right.fit.score - left.fit.score,
+  )[0];
+  if (!top || hours <= 0 || !Number.isFinite(hours)) return [];
+  const { job, fit } = top;
+  const requirement = fit.gaps
+    .find((term) => term.skill === skill)!
+    .sentence.slice(0, 320);
+  const foundation = fit.matched
+    .slice(0, 2)
+    .map((term) => term.skill)
+    .join(" and ");
+  const idea = /SQL|data|excel|python|pandas|power bi|analytics|tableau/i.test(
+    skill,
+  )
+    ? "Build a reproducible report from an open dataset. Include missing values, a validation rule and a visual comparison."
+    : /design|product|research|ux|communication|figma/i.test(skill)
+      ? "Prototype a job comparison flow. Document two user needs, an accessibility check and what changed after feedback."
+      : /security|siem|incident|iam|soc|network/i.test(skill)
+        ? "Build a privacy-preserving dashboard for a synthetic access log. Explain data quality, retention and reviewer decisions."
+        : "Create a small application that tracks project milestones, handles duplicate data and exports a report. Include tests and setup instructions.";
+  const steps: [TaskInput["category"], string, string, number][] = [
+    [
+      "Research",
+      "Define the requirement",
+      `${job.title} / ${job.company}: ${requirement}. Identify the smallest task that demonstrates this requirement.`,
+      1,
+    ],
+    [
+      "Training",
+      "Complete a guided exercise",
+      `Use the official ${skill} documentation. Rebuild the example from memory${foundation ? ` and connect it to ${foundation}` : ""}. Record one mistake and the fix.`,
+      3,
+    ],
+    [
+      "Project",
+      "Build a portfolio example",
+      `${idea} Show exactly where ${skill} is used and include a before-and-after measurement.`,
+      8,
+    ],
+    [
+      "Practice",
+      "Defend the result",
+      `Prepare a 90-second explanation of a decision, tradeoff, result and reflection for ${job.company}. Verify the work before adding it to your evidence.`,
+      10,
+    ],
+  ];
+  return steps.map(([category, label, detail, cost]) => ({
+    title: `${skill}: ${label}`.slice(0, 250),
+    category,
+    detail: detail.slice(0, 1200),
+    job: job.id,
+    due: iso(start + Math.ceil((cost * 7) / hours) * day).slice(0, 10),
+  }));
+}
+
+export function interviewSignals(notes: string) {
+  const checks = [
+    [
+      /\b(?:unpaid|free work|take.home|assignment|trial project)\b/i,
+      "Clarify the time limit, ownership and evaluation criteria for the assignment.",
+    ],
+    [
+      /\b(?:pay a fee|bank details|deposit|purchase equipment|registration fee)\b/i,
+      "Verify the employer independently before sharing financial information or making payments.",
+    ],
+    [
+      /\b(?:on.call|weekends?|overtime|night shift|always available)\b/i,
+      "Confirm rotation, frequency, compensation and time off in writing.",
+    ],
+    [
+      /\b(?:bond|clawback|penalty|repay|non.compete|lock.in)\b/i,
+      "Get the restrictions, duration and repayment terms reviewed by a qualified adviser.",
+    ],
+    [
+      /\b(?:unclear|no mentor|no manager|role changed|different role|reorgani[sz]ation)\b/i,
+      "Ask who owns onboarding and which responsibilities are part of the offer.",
+    ],
+  ] as const;
+  return checks
+    .filter(([pattern]) => pattern.test(notes))
+    .map(([, question]) => question);
+}
+
+export function retrospective(workspace: Workspace, now = Date.now()) {
+  const channels = new Map<
+    string,
+    { sent: number; advanced: number; rejected: number }
+  >();
+  const gaps = new Map<string, number>();
+  const latency: number[] = [],
+    response: number[] = [];
+  const bands = [
+    { label: "80-100", sent: 0, advanced: 0 },
+    { label: "60-79", sent: 0, advanced: 0 },
+    { label: "Below 60", sent: 0, advanced: 0 },
+  ];
+  let sent = 0,
+    advanced = 0,
+    scored = 0,
+    stale = 0,
+    week = 0,
+    weekInterviews = 0,
+    reviewed = 0;
+  const recent = (at: string) =>
+    Date.parse(at) <= now && Date.parse(at) >= now - 7 * day;
+  for (const job of workspace.jobs) {
+    if (job.source === "Sample" && !workspace.sample) continue;
+    if (job.kits.some((kit) => recent(kit.created))) reviewed++;
+    const events = job.events
+      .filter((event) => event.type === "stage")
+      .sort((left, right) => left.at.localeCompare(right.at));
+    const applied = events.find((event) => event.stage === "Applied");
+    if (!applied) continue;
+    const elapsed = (at: string) =>
+      Math.floor((Date.parse(at) - Date.parse(applied.at)) / day);
+    const after = events.filter((event) => elapsed(event.at) >= 0);
+    const progress = after.some((event) =>
+      ["Assessment", "Interview", "Offer", "Accepted"].includes(event.stage),
+    );
+    const rejection = after.find((event) => event.stage === "Rejected");
+    const reply = after.find((event) =>
+      ["Responded", "Assessment", "Interview", "Rejected", "Offer"].includes(
+        event.stage,
+      ),
+    );
+    const kit = job.kits.find((item) => item.id === job.submittedKit);
+    const snapshot = kit?.fitAtDraft;
+    sent++;
+    if (progress) advanced++;
+    if (recent(applied.at)) week++;
+    if (after.some((event) => event.stage === "Interview" && recent(event.at)))
+      weekInterviews++;
+    if (reply) response.push(elapsed(reply.at));
+    if (
+      !reply &&
+      job.stage === "Applied" &&
+      now - Date.parse(applied.at) >= 30 * day
+    )
+      stale++;
+    if (rejection) {
+      latency.push(elapsed(rejection.at));
+      for (const skill of snapshot?.missing ?? [])
+        gaps.set(skill, (gaps.get(skill) ?? 0) + 1);
+    }
+    if (snapshot) {
+      scored++;
+      const band =
+        bands[snapshot.score >= 80 ? 0 : snapshot.score >= 60 ? 1 : 2];
+      band.sent++;
+      if (progress) band.advanced++;
+    }
+    const source = channels.get(job.source) ?? {
+      sent: 0,
+      advanced: 0,
+      rejected: 0,
+    };
+    source.sent++;
+    if (progress) source.advanced++;
+    if (rejection) source.rejected++;
+    channels.set(job.source, source);
+  }
+  const patterns = [...gaps.entries()].sort(
+    (left, right) => right[1] - left[1],
+  );
+  const calibration =
+    scored < 20 || bands[0].sent < 5 || bands[2].sent < 5
+      ? "Not enough historical scores to compare bands. No search rule change recommended."
+      : bands[0].advanced / bands[0].sent > bands[2].advanced / bands[2].sent
+        ? "Higher fit advanced more often. Compare a saved search at 80% against your current one before changing preferences."
+        : "Higher fit did not advance more often. Review a sample of lower-scoring roles for transferable evidence before raising the threshold.";
+  return {
+    sent,
+    advanced,
+    scored,
+    stale,
+    week,
+    weekInterviews,
+    reviewed,
+    channels: [...channels.entries()],
+    patterns,
+    bands,
+    calibration,
+    replyDays: median(response),
+    rejectionDays: median(latency),
+  };
+}
 
 export function gapsFor(workspace: Workspace) {
   const counts = new Map<string, number>();

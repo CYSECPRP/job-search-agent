@@ -1,4 +1,4 @@
-import { evaluate } from "./evaluation.ts";
+import { evaluate, literal, sensitive, warnings } from "./evaluation.ts";
 import {
   addEvent,
   day,
@@ -7,6 +7,7 @@ import {
   outcomes,
   Problem,
   type Job,
+  type Posting,
   type Kit,
   type Question,
   type Stage,
@@ -23,6 +24,14 @@ export const hasApplied = (job: Job) =>
   );
 export const pending = (job: Job) =>
   !!job.submission && job.submission.state !== "failed" && !hasApplied(job);
+
+export function inboxStage(job: Job) {
+  if (job.stage === "Hidden" || hasApplied(job)) return;
+  if (pending(job) || job.automation?.state === "review")
+    return "Needs attention";
+  if (job.automation?.state === "queued") return "Preparing";
+  if (job.stage === "Drafted" || job.stage === "Ready") return "For review";
+}
 
 export function questionFields(prompts: string[]): Question[] {
   return prompts
@@ -45,6 +54,84 @@ export function questionFields(prompts: string[]): Question[] {
     .filter((field) => field.prompt);
 }
 
+const promptKey = (text: string) =>
+  text
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/[?: *]+$/, "");
+
+export function answerHistory(workspace: Workspace, job: Job, field: Question) {
+  const prompt = promptKey(field.prompt);
+  if (
+    workspace.sample ||
+    !workspace.profile.confirmed ||
+    field.answer ||
+    hasApplied(job) ||
+    pending(job) ||
+    sensitive(prompt) ||
+    warnings(prompt).length ||
+    !/^(?:describe |tell us about |share |give (?:us )?an example )/.test(
+      prompt,
+    ) ||
+    !/\b(project|challenge|teamwork|experience|achievement|problem|skill|example)\b/.test(
+      prompt,
+    ) ||
+    /\b(company|employer|our|this role|this job|this position|references?|contact|address)\b/.test(
+      prompt,
+    )
+  )
+    return [];
+
+  const matches: {
+    company: string;
+    title: string;
+    created: string;
+    answer: string;
+  }[] = [];
+  for (const previous of workspace.jobs) {
+    if (
+      previous.id === job.id ||
+      !previous.submittedKit ||
+      !hasApplied(previous) ||
+      previous.source === "Sample" ||
+      previous.source === "Telegram" ||
+      previous.viaTelegram
+    )
+      continue;
+    const kit = previous.kits.find((item) => item.id === previous.submittedKit);
+    if (!kit || kit.profileVersion !== workspace.profileVersion) continue;
+    const entries = kit.docs.questions.filter(
+      (item) => promptKey(item.prompt) === prompt,
+    );
+    if (entries.length !== 1) continue;
+    const answer = entries[0].answer.trim();
+    const { company, title } = kit.posting ?? previous;
+    if (
+      !answer ||
+      sensitive(answer) ||
+      warnings(answer).length ||
+      /@|https?:|\bwww\.|\d(?:[ ().+-]*\d){7,}|\b(your company|your team|this role|this position)\b/i.test(
+        answer,
+      ) ||
+      literal(answer, company) ||
+      literal(answer, title) ||
+      (field.limit && countAnswer({ ...field, answer }) > field.limit)
+    )
+      continue;
+    matches.push({ company, title, created: kit.created, answer });
+  }
+  const unique = new Set<string>();
+  return matches
+    .sort((left, right) => right.created.localeCompare(left.created))
+    .filter(({ answer }) => {
+      if (unique.has(answer)) return false;
+      unique.add(answer);
+      return true;
+    })
+    .slice(0, 3);
+}
+
 export function checkQuestions(original: Question[], edited: Question[]) {
   const remaining = [...edited];
   for (const field of original.filter((item) => item.required)) {
@@ -63,16 +150,52 @@ export function checkQuestions(original: Question[], edited: Question[]) {
   }
 }
 
+export function postingTerms(job: Posting) {
+  return JSON.stringify([
+    job.title,
+    job.company,
+    job.location,
+    job.mode,
+    job.type,
+    job.salary,
+    job.deadline,
+    job.url,
+    job.applyUrl,
+    job.questions.map((item) => [
+      item.prompt,
+      item.required,
+      item.limit,
+      item.unit,
+    ]),
+  ]);
+}
+
+export function staleKit(workspace: Workspace, job: Job, kit: Kit) {
+  return (
+    kit.profileVersion !== workspace.profileVersion ||
+    kit.description !== job.description ||
+    (kit.posting !== undefined && kit.posting.formUrl !== job.formUrl) ||
+    (kit.conditions !== undefined && kit.conditions !== postingTerms(job))
+  );
+}
+
 export function preflight(workspace: Workspace, job: Job, kit: Kit) {
   const fit = evaluate(job, workspace.profile, workspace.preferences);
   const reasons = [...fit.conflicts, ...fit.flags];
+  if (job.missingSince || job.incomplete)
+    reasons.push("Recheck the original employer posting before proceeding.");
+  if (
+    (["Telegram", "Career-Ops Map", "LinkedIn alert", "Imported"].includes(
+      job.source,
+    ) ||
+      job.viaTelegram ||
+      job.formUrl) &&
+    !job.verifiedAt
+  )
+    reasons.push("Verify the employer and application destination first.");
   if (job.source === "Sample" || workspace.sample)
     reasons.push("Sample workspace: sending is off.");
-  if (
-    kit.profileVersion !== workspace.profileVersion ||
-    kit.description !== job.description ||
-    job.kits[0]?.id !== kit.id
-  )
+  if (staleKit(workspace, job, kit) || job.kits[0]?.id !== kit.id)
     reasons.push(
       "Your profile, posting or kit changed. Rebuild before sending.",
     );

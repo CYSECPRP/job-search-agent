@@ -12,6 +12,7 @@ import {
   Brand,
   Button,
   Field,
+  interviewTabs,
   saveBlob,
   type DialogState,
   type Notice,
@@ -99,6 +100,22 @@ function SignIn({ auth }: { auth: SupabaseClient }) {
           >
             Continue with Google
           </Button>
+          {process.env.NEXT_PUBLIC_LINKEDIN_OIDC === "1" && (
+            <Button
+              onClick={async () => {
+                const { error } = await auth.auth.signInWithOAuth({
+                  provider: "linkedin_oidc",
+                  options: {
+                    redirectTo: location.origin,
+                    scopes: "openid profile email",
+                  },
+                });
+                if (error) setMessage(error.message);
+              }}
+            >
+              Continue with LinkedIn
+            </Button>
+          )}
           <div className="row between">
             <button
               type="button"
@@ -130,12 +147,15 @@ function SignIn({ auth }: { auth: SupabaseClient }) {
 
 function route() {
   const [first, id = "", tab = "Overview"] = location.hash.slice(1).split("/");
+  const tabs =
+    first === "interviews"
+      ? interviewTabs
+      : ["Overview", "Match report", "Application kit", "Activity"];
   return {
     view: (Object.hasOwn(views, first) ? first : "matches") as View,
     id,
-    tab: (["Overview", "Match report", "Application kit", "Activity"].find(
-      (name) => encodeURIComponent(name) === tab,
-    ) || "Overview") as Tab,
+    tab: (tabs.find((name) => encodeURIComponent(name) === tab) ||
+      "Overview") as Tab,
   };
 }
 
@@ -177,8 +197,12 @@ export function Session({
     setDialog(null);
     setNotice(null);
   };
-  const open = (kind: DialogState["kind"], id?: string) => {
-    setDialog({ kind, id });
+  const open = (
+    kind: DialogState["kind"],
+    id?: string,
+    start?: DialogState["start"],
+  ) => {
+    setDialog({ kind, id, start });
     setNotice(null);
   };
   function navigate(view: View, id = "", tab: Tab = "Overview") {
@@ -215,8 +239,13 @@ export function Session({
     return () => subscription.subscription.unsubscribe();
   }, [auth]);
 
-  async function api(body?: string | FormData, signal?: AbortSignal) {
+  async function api(
+    body?: string | FormData,
+    signal?: AbortSignal,
+    revision?: number,
+  ) {
     const headers = new Headers({ "X-Rolelane": "workspace" });
+    if (revision !== undefined) headers.set("If-None-Match", `"${revision}"`);
     if (auth) {
       const {
         data: { session },
@@ -234,7 +263,7 @@ export function Session({
       signal,
       cache: "no-store",
     });
-    if (!response.ok) {
+    if (!response.ok && response.status !== 304) {
       const error = await response.json().catch(() => null);
       throw new Error(
         error?.error ||
@@ -273,12 +302,21 @@ export function Session({
     setNotice(null);
     try {
       const response = await api(
-        JSON.stringify({ revision: data.revision, command }),
+        JSON.stringify({
+          revision: data.revision,
+          command,
+          reviewKey:
+            "id" in command ? data.reviewKeys?.[command.id] : undefined,
+        }),
       );
       if (requestEpoch !== epoch.current) return;
       if (command.action === "file") {
         const job = data.workspace.jobs.find((item) => item.id === command.id);
-        const slug = `${job?.company}-${job?.title}-${command.kind}`.replace(
+        const label =
+          command.format === "zip"
+            ? `private-kit-${command.version.slice(0, 8)}`
+            : command.kind;
+        const slug = `${job?.company}-${job?.title}-${label}`.replace(
           /[^a-zA-Z0-9]+/g,
           "-",
         );
@@ -319,18 +357,51 @@ export function Session({
     }
   }
   useEffect(() => {
-    const interval = data?.workspace.preferences.interval;
-    if (!local || !interval) return;
-    const timer = setInterval(() => {
-      if (
-        !dialog &&
-        Date.now() - Date.parse(data.workspace.lastScan || "1970-01-01") >=
-          interval * 3600000
-      )
-        void run({ action: "scan" }, "Scheduled scan complete");
-    }, 60000);
-    return () => clearInterval(timer);
-  }, [local, data, dialog]);
+    if (!data || dialog || busy) return;
+    const { workspace } = data;
+    const { interval, autoDraft } = workspace.preferences;
+    const abort = new AbortController();
+    const timer = setInterval(
+      async () => {
+        if (lock.current) return;
+        if (!local) {
+          if (document.visibilityState !== "visible") return;
+          try {
+            const response = await api(undefined, abort.signal, data.revision);
+            if (response.status === 304) return;
+            const result: Result = await response.json();
+            if (!abort.signal.aborted && !lock.current && result.snapshot)
+              setData(result.snapshot);
+          } catch {
+            return;
+          }
+        } else if (
+          interval &&
+          Date.now() - Date.parse(workspace.lastScan || "1970-01-01") >=
+            interval * 3600000
+        ) {
+          void run({ action: "scan" }, "Scheduled scan complete");
+        } else if (
+          !workspace.sample &&
+          workspace.profile.confirmed &&
+          autoDraft &&
+          workspace.jobs.some(
+            (job) =>
+              job.automation?.state === "queued" &&
+              (!job.automation.retry ||
+                Date.parse(job.automation.retry) <= Date.now()),
+          )
+        ) {
+          void run({ action: "prepareNext" });
+        }
+      },
+      local ? 8000 : 20000,
+    );
+    return () => {
+      clearInterval(timer);
+      abort.abort();
+    };
+  }, [local, data, dialog, busy, account]);
 
   if (!local && !auth)
     return (
@@ -385,6 +456,17 @@ export function Session({
         query,
         setQuery,
         navigate,
+        linkLinkedIn: async () => {
+          if (!auth) return;
+          const { error } = await auth.auth.linkIdentity({
+            provider: "linkedin_oidc",
+            options: {
+              redirectTo: location.origin,
+              scopes: "openid profile email",
+            },
+          });
+          if (error) notify(error.message, true);
+        },
         signOut: () => void auth?.auth.signOut({ scope: "local" }),
       }}
     >

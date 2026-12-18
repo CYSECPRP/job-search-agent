@@ -2,8 +2,8 @@ import { PGlite } from "@electric-sql/pglite";
 import { Pool } from "pg";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
-import { Problem, type Workspace } from "../domain/workspace.ts";
+import { createHash, randomUUID } from "node:crypto";
+import { Problem, type Kit, type Workspace } from "../domain/workspace.ts";
 
 type Run = <Row extends Record<string, unknown>>(
   text: string,
@@ -57,12 +57,18 @@ async function open(): Promise<Database> {
     process.env.JOB_AGENT_TEMPORARY_STORE === "1";
   if (!temporary) await mkdir(root, { recursive: true, mode: 0o700 });
   const db = new PGlite(temporary ? "memory://" : join(root, "pg"));
-  await db.exec(
-    await readFile(
-      join(process.cwd(), "supabase/migrations/0001_workspace.sql"),
-      "utf8",
-    ),
-  );
+  for (const migration of [
+    "0001_workspace.sql",
+    "0002_documents.sql",
+    "0003_automation.sql",
+    "0004_telegram.sql",
+  ])
+    await db.exec(
+      await readFile(
+        join(process.cwd(), "supabase/migrations", migration),
+        "utf8",
+      ),
+    );
   return {
     transaction: (work) =>
       db.transaction(async (tx) =>
@@ -79,7 +85,7 @@ async function open(): Promise<Database> {
 const shared = globalThis as typeof globalThis & {
   jobDatabase?: Promise<Database>;
 };
-async function transaction<T>(work: Work<T>) {
+export async function transaction<T>(work: Work<T>) {
   shared.jobDatabase ??= open().catch((error) => {
     shared.jobDatabase = undefined;
     throw error;
@@ -94,6 +100,16 @@ export function asOwner<T>(owner: string, work: Work<T>) {
     await query("select set_config('job_agent.owner', $1, true)", [owner]);
     return work(query);
   });
+}
+
+export async function unchanged(owner: string, revision: number) {
+  const rows = await asOwner(owner, (query) =>
+    query("select 1 from job_agent.workspaces where owner=$1 and revision=$2", [
+      owner,
+      revision,
+    ]),
+  );
+  return !!rows.length;
 }
 
 export async function load(
@@ -120,17 +136,50 @@ export async function load(
   });
 }
 
+const pendingPDFs = new WeakMap<Kit, Buffer>();
+export function stageDocument(kit: Kit, bytes: Buffer) {
+  pendingPDFs.set(kit, bytes);
+}
+
+export async function readDocument(owner: string, digest: string) {
+  const [row] = await asOwner(owner, (query) =>
+    query<{ bytes: Uint8Array }>(
+      "select bytes from job_agent.documents where owner=$1 and digest=$2",
+      [owner, digest],
+    ),
+  );
+  if (!row || createHash("sha256").update(row.bytes).digest("hex") !== digest)
+    throw new Problem(
+      "Verified PDF unavailable. Rebuild and review this kit.",
+      409,
+    );
+  return Buffer.from(row.bytes);
+}
+
 export async function save(
   owner: string,
   revision: number,
   workspace: Workspace,
   reschedule = false,
+  lease?: string,
 ) {
   const payload = JSON.stringify(workspace);
   if (Buffer.byteLength(payload) > 12000000)
     throw new Problem(
       "Workspace at capacity. Export and clear old jobs first.",
     );
+  const due =
+    workspace.preferences.autoDraft &&
+    workspace.profile.confirmed &&
+    !workspace.sample
+      ? workspace.jobs
+          .flatMap((job) =>
+            job.automation?.state === "queued"
+              ? [job.automation.retry ?? new Date().toISOString()]
+              : [],
+          )
+          .sort()[0]
+      : undefined;
   const next = workspace.preferences.interval
     ? new Date(
         Date.now() + workspace.preferences.interval * 3600000,
@@ -141,15 +190,33 @@ export async function save(
       `update job_agent.workspaces set
       payload=$3::jsonb, revision=revision+1, updated_at=now(),
       next_scan=case when $4 then $5::timestamptz else next_scan end,
-      lease_until=case when $4 then null else lease_until end
-      where owner=$1 and revision=$2 returning revision`,
-      [owner, revision, payload, reschedule, next],
+      next_task=$6::timestamptz,
+      lease_until=case when $4 or $7::text is not null then null else lease_until end,
+      lease_id=case when $4 or $7::text is not null then null else lease_id end
+      where owner=$1 and revision=$2 and ($7::text is null or (lease_id=$7 and lease_until>now())) returning revision`,
+      [owner, revision, payload, reschedule, next, due ?? null, lease ?? null],
     );
     if (!saved)
       throw new Problem(
         "This workspace changed. Reload before continuing.",
         409,
       );
+    const retained: string[] = [];
+    for (const job of workspace.jobs)
+      for (const kit of job.kits) {
+        if (!kit.letter) continue;
+        retained.push(kit.letter.digest);
+        const bytes = pendingPDFs.get(kit);
+        if (bytes)
+          await query(
+            "insert into job_agent.documents(owner,digest,bytes) values ($1,$2,$3) on conflict do nothing",
+            [owner, kit.letter.digest, bytes],
+          );
+      }
+    await query(
+      "delete from job_agent.documents where owner=$1 and not (digest = any($2::text[]))",
+      [owner, retained],
+    );
     return saved.revision;
   });
 }
@@ -164,16 +231,31 @@ export async function remove(owner: string, revision: number) {
   });
 }
 
-export async function claimScheduled() {
+export async function claimWork() {
   return transaction(async (query) => {
     await query("delete from job_agent.usage where expires<now()");
-    const [next] = await query<{
-      owner: string;
-    }>(`update job_agent.workspaces set lease_until=now()+interval '5 minutes'
-      where owner=(select owner from job_agent.workspaces where next_scan <= now() and (lease_until is null or lease_until<now())
-      order by next_scan for update skip locked limit 1) returning owner`);
-    return next?.owner;
+    const [next] = await query<{ owner: string; lease: string; scan: boolean }>(
+      `update job_agent.workspaces set lease_until=now()+interval '5 minutes', lease_id=$1
+       where owner=(select owner from job_agent.workspaces where least(next_scan,next_task) <= now() and (lease_until is null or lease_until<now())
+       order by least(next_scan,next_task) for update skip locked limit 1)
+       returning owner, lease_id as lease, coalesce(next_scan<=now(),false) as scan`,
+      [randomUUID()],
+    );
+    return next;
   });
+}
+
+export async function claimScheduled() {
+  return (await claimWork())?.owner;
+}
+
+export async function deferWork(owner: string, lease: string) {
+  await asOwner(owner, (query) =>
+    query(
+      "update job_agent.workspaces set lease_until=now()+interval '15 seconds',lease_id=null where owner=$1 and lease_id=$2",
+      [owner, lease],
+    ),
+  );
 }
 
 const hash = (value: string) =>

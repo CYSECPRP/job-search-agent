@@ -7,10 +7,11 @@ permissions:
 jobs:
   check:
     if: github.repository == 'CYSECPRP/job-search-agent'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     env:
       NEXT_TELEMETRY_DISABLED: "1"
+      JOB_AGENT_REQUIRE_TEX: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -20,6 +21,11 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
+      - name: Install native Letter renderer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends texlive-latex-extra texlive-fonts-recommended lmodern
+          pdflatex --version
       - run: npm test
       - run: npm run build
       - run: npx playwright install --with-deps chromium

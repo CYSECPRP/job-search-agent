@@ -9,22 +9,33 @@ import {
   RefreshCw,
   Sparkles,
 } from "lucide-react";
-import { coaching, gapsFor, practiceFeedback } from "../domain/coach.ts";
-import { evaluate, termsIn } from "../domain/evaluation.ts";
+import {
+  coaching,
+  developmentPlan,
+  gapsFor,
+  interviewSignals,
+  practiceFeedback,
+} from "../domain/coach.ts";
+import { contains, evaluate, termsIn } from "../domain/evaluation.ts";
 import { type Job } from "../domain/workspace.ts";
-import { Button, Empty, Field, Logo, useApp } from "./shared";
+import { Button, Empty, Field, interviewTabs, Logo, useApp } from "./shared";
 import { CalendarFile } from "./follow";
+import { PackageEditor } from "./compensation";
 
 function Practice({ job }: { job: Job }) {
   const {
     data: { workspace },
+    navigate,
+    tab,
     open,
     run,
     busy,
   } = useApp();
-  const [section, setSection] = useState(
-    job.stage === "Offer" ? "Offer" : "Plan",
-  );
+  const section =
+    interviewTabs.find((item) => item === tab) ??
+    (job.stage === "Offer" ? "Offer" : "Plan");
+  const setSection = (next: (typeof interviewTabs)[number]) =>
+    navigate("interviews", job.id, next);
   const [round, setRound] = useState("Recruiter screen");
   const [position, setPosition] = useState(0);
   const [feedback, setFeedback] = useState("");
@@ -34,10 +45,24 @@ function Practice({ job }: { job: Job }) {
   const kit = job.kits.find((item) => item.id === job.submittedKit);
   const basis = kit ? { ...job, description: kit.description } : job;
   const profile = kit
-    ? { ...workspace.profile, cv: kit.docs[kit.docs.attach] }
+    ? {
+        ...workspace.profile,
+        proofs: [],
+        layout: "standard" as const,
+        cv: kit.docs[kit.docs.attach],
+      }
     : workspace.profile;
   const fit = evaluate(basis, profile, workspace.preferences);
   const advice = coaching(basis, fit, profile.name);
+  const stories = (workspace.profile.proofs ?? [])
+    .filter((proof) => proof.interview)
+    .map((proof) => ({
+      proof,
+      skills: fit.requirements.filter((item) =>
+        contains(`${proof.fact} ${proof.interview}`, item.skill),
+      ),
+    }))
+    .sort((left, right) => right.skills.length - left.skills.length);
   const rounds: Record<string, string> = {
     "Recruiter screen":
       "How do your availability, preferred work arrangement and goals fit this role?",
@@ -81,7 +106,7 @@ function Practice({ job }: { job: Job }) {
         </div>
       )}
       <div className="tabs">
-        {["Plan", "Practice", "Debrief", "Offer"].map((tab) => (
+        {interviewTabs.map((tab) => (
           <button
             key={tab}
             aria-pressed={tab === section}
@@ -115,6 +140,46 @@ function Practice({ job }: { job: Job }) {
           <p>{advice.plan}</p>
           <h3>Company and role checks</h3>
           <p>{advice.research}</p>
+          {interviewSignals(job.description).map((signal) => (
+            <p className="warning" key={signal}>
+              {signal}
+            </p>
+          ))}
+          <Button
+            icon={CalendarDays}
+            disabled={!!busy}
+            onClick={() =>
+              void run({
+                action: "planTasks",
+                items: [
+                  {
+                    category: "Practice",
+                    job: job.id,
+                    title: `${round}: ${job.company}`.slice(0, 250),
+                    detail: `${rounds[round]}\n${advice.plan}`.slice(0, 1200),
+                    due: job.interviewAt?.slice(0, 10) ?? "",
+                  },
+                ],
+              })
+            }
+          >
+            Add rehearsal to Today
+          </Button>
+          {!!stories.length && (
+            <>
+              <h3>Interview stories</h3>
+              {stories.slice(0, 4).map(({ proof, skills }) => (
+                <details key={proof.at}>
+                  <summary>
+                    {proof.title} /{" "}
+                    {skills.map((item) => item.skill).join(", ") || "General"}
+                  </summary>
+                  <p>{proof.interview}</p>
+                  <small>Source: {proof.reference}</small>
+                </details>
+              ))}
+            </>
+          )}
           <div className="actions">
             <Button icon={Sparkles} onClick={() => open("agent", job.id)}>
               Ask agent
@@ -146,7 +211,14 @@ function Practice({ job }: { job: Job }) {
               }}
             />
           </Field>
-          {feedback && <p className="inline-tip">{feedback}</p>}
+          {feedback && (
+            <p className="inline-tip">
+              {feedback}{" "}
+              {!/learned|reflect|next time|differently/i.test(answer) &&
+                "Add a reflection: what would you change next time?"}{" "}
+              / {answer.trim().split(/\s+/).length} words
+            </p>
+          )}
           <div className="actions">
             <Button
               icon={MessageSquare}
@@ -181,6 +253,11 @@ function Practice({ job }: { job: Job }) {
       )}
       {section === "Debrief" && (
         <>
+          {interviewSignals(notes).map((signal) => (
+            <p className="warning" key={signal}>
+              {signal}
+            </p>
+          ))}
           <Field label="Questions asked, what worked and gaps to revisit">
             <textarea
               rows={5}
@@ -230,6 +307,7 @@ function Practice({ job }: { job: Job }) {
           <p>
             {job.salary || "Compensation unknown"} · {job.mode} · {job.location}
           </p>
+          <PackageEditor job={job} />
           <Field label="Terms to review (processed in this browser)">
             <textarea
               rows={5}
@@ -237,6 +315,11 @@ function Practice({ job }: { job: Job }) {
               onChange={(event) => setContract(event.target.value)}
             />
           </Field>
+          {interviewSignals(contract).map((signal) => (
+            <p className="warning" key={signal}>
+              {signal}
+            </p>
+          ))}
           {[
             "probation",
             "notice",
@@ -317,12 +400,17 @@ export function Skills() {
   const {
     data: { workspace },
     open,
+    run,
+    busy,
+    navigate,
   } = useApp();
+  const [hours, setHours] = useState(5);
   const [chosen, setChosen] = useState("");
   const [idea, setIdea] = useState("");
   const gaps = gapsFor(workspace);
   const selected =
     gaps.find(([skill]) => skill === chosen)?.[0] || gaps[0]?.[0];
+  const plan = selected ? developmentPlan(workspace, selected, hours) : [];
   const possible = {
     ...workspace.profile,
     cv: `${workspace.profile.cv}\n${selected}`,
@@ -381,15 +469,37 @@ export function Skills() {
               </div>
             ))}
             <h3>Learning plan</h3>
-            <p>
-              1. Identify a task that requires {selected} in a target job.
-              <br />
-              2. Work through an introductory example and record what you
-              learned.
-              <br />
-              3. Extend a project, measure the change and write a short case
-              study.
-            </p>
+            <Field label={`Study time: ${hours} hours per week`}>
+              <input
+                type="range"
+                min={1}
+                max={15}
+                value={hours}
+                onChange={(event) => setHours(Number(event.target.value))}
+              />
+            </Field>
+            {plan.map((step) => (
+              <div key={step.title}>
+                <strong>
+                  {step.category} / {step.due}
+                </strong>
+                <p>{step.detail}</p>
+              </div>
+            ))}
+            <div className="actions">
+              <Button
+                primary
+                icon={CalendarDays}
+                disabled={!plan.length || !!busy}
+                onClick={() => void run({ action: "planTasks", items: plan })}
+              >
+                Schedule milestones
+              </Button>
+              <Button onClick={() => navigate("today")}>Today</Button>
+              <Button onClick={() => navigate("tools", "evidence")}>
+                Evidence
+              </Button>
+            </div>
             <a
               className="link"
               target="_blank"

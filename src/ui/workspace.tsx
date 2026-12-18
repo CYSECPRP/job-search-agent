@@ -9,8 +9,14 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { evidenceLines, termsIn } from "../domain/evaluation.ts";
+import {
+  candidateFacts,
+  evidenceLines,
+  termsIn,
+} from "../domain/evaluation.ts";
 import { Board, ScanDialog } from "./board";
+import { Connections } from "./connections";
+import { Workbench } from "./workbench";
 import { Interviews, Skills } from "./career";
 import { DocumentsPage, Insights, Today, Tracker } from "./pipeline";
 import { Button, CheckField, Field, Modal, saveBlob, useApp } from "./shared";
@@ -22,7 +28,7 @@ function ProfilePage() {
   } = useApp();
   const { profile, preferences, sample } = workspace;
   const skills = termsIn(
-    evidenceLines(profile.cv).join("\n"),
+    evidenceLines(candidateFacts(profile)).join("\n"),
     preferences.keywords,
   );
   return (
@@ -57,7 +63,9 @@ function ProfilePage() {
         </button>
       </div>
       <p>
-        {preferences.roles || "Any role"}
+        {preferences.earlyTech
+          ? "Technology internships and graduate roles"
+          : preferences.roles || "Any role"}
         <br />
         {preferences.places || "Any location"} ·{" "}
         {preferences.types.join(", ") || "Any employment type"}
@@ -71,6 +79,11 @@ function ProfilePage() {
         ))}
       </div>
       <h3>Master resume</h3>
+      <small>
+        {profile.layout === "letter-v1"
+          ? "Overleaf / Letter / 10 pt"
+          : preferences.style}
+      </small>
       <p className="note">{profile.cv || "No resume imported."}</p>
     </section>
   );
@@ -80,6 +93,9 @@ function NotionExport() {
   const { data, run, busy } = useApp();
   const [approved, setApproved] = useState(false);
   const [url, setUrl] = useState("");
+  const [source, setSource] = useState("");
+  const [ids, setIds] = useState<string[]>([]);
+  const [sync, setSync] = useState(false);
   const rows = data.workspace.jobs.filter(
     (job) => job.stage !== "Hidden" && job.source !== "Sample",
   );
@@ -89,7 +105,7 @@ function NotionExport() {
       <div className="data-row">
         <div>
           <h3>Notion</h3>
-          <small>Private snapshot · no documents or notes</small>
+          <small>Private snapshot or selected database rows</small>
         </div>
         <Button
           disabled={!!busy}
@@ -147,6 +163,58 @@ function NotionExport() {
           Open snapshot
         </a>
       )}
+      <details>
+        <summary>Sync selected rows to a Notion database</summary>
+        <div className="stack compact py-3">
+          <Field label="Notion data source ID">
+            <input
+              value={source}
+              onChange={(event) => {
+                setSource(event.target.value.trim());
+                setSync(false);
+              }}
+            />
+          </Field>
+          <div className="import-list">
+            {rows.map((job) => (
+              <div className="data-row" key={job.id}>
+                <CheckField
+                  label={`${job.company} / ${job.title} / ${job.stage} / ${job.deadline || "No deadline"}`}
+                  checked={ids.includes(job.id)}
+                  disabled={!ids.includes(job.id) && ids.length >= 10}
+                  onChange={(checked) => {
+                    setSync(false);
+                    setIds(
+                      checked
+                        ? [...ids, job.id]
+                        : ids.filter((id) => id !== job.id),
+                    );
+                  }}
+                />
+              </div>
+            ))}
+          </div>
+          <CheckField
+            checked={sync}
+            onChange={setSync}
+            label="Create or update only these rows and their Rolelane keys in this data source."
+          />
+          <Button
+            primary
+            loading={busy === "notionSync"}
+            disabled={!!busy || !sync || !source || !ids.length}
+            onClick={async () => {
+              if (
+                await run({ action: "notionSync", source, ids, confirm: true })
+              )
+                setIds([]);
+              setSync(false);
+            }}
+          >
+            Sync {ids.length} rows
+          </Button>
+        </div>
+      </details>
     </div>
   );
 }
@@ -178,7 +246,7 @@ function Settings() {
             <h3>Search agent</h3>
             <small>
               {workspace.preferences.interval
-                ? `Every ${workspace.preferences.interval} hours${data.local ? " while this tab is open" : ""}`
+                ? `Every ${Math.round(workspace.preferences.interval * 60)} min${data.local ? " while this tab is open" : ""}`
                 : "Manual scans"}{" "}
               · {workspace.preferences.boards.length} boards
             </small>
@@ -192,7 +260,7 @@ function Settings() {
             <h3>AI usage</h3>
             <small>
               {data.ai
-                ? `OpenAI · ${data.used} of ${data.limit} daily calls reserved · resets at 00:00 UTC`
+                ? `${data.aiProvider} · ${data.used} of ${data.limit} daily calls reserved · resets at 00:00 UTC`
                 : "Hosted AI off · Local matching and tailoring available"}
             </small>
           </div>
@@ -208,6 +276,7 @@ function Settings() {
             </small>
           </div>
         </div>
+        <Connections />
         <NotionExport key={data.revision} />
       </div>
       <h2>Data and privacy</h2>
@@ -295,6 +364,7 @@ export function WorkspaceView() {
   const body = () => {
     switch (view) {
       case "matches":
+      case "approvals":
       case "saved":
         return (
           <Board
@@ -305,6 +375,8 @@ export function WorkspaceView() {
         return jobId ? <Board key={view} /> : <Tracker />;
       case "today":
         return <Today />;
+      case "tools":
+        return <Workbench />;
       case "documents":
         return <DocumentsPage />;
       case "interviews":

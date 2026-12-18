@@ -59,6 +59,21 @@ async function prepare(owner: string) {
 
 test("approval binds exact content, route and expiry", async () => {
   const { job, workspace, mail } = await prepare("editor");
+  assert.equal(
+    (
+      await envelope(
+        "editor",
+        3,
+        workspace,
+        job,
+        from,
+        to,
+        mail.expires,
+        "unit test",
+      )
+    ).seal,
+    mail.seal,
+  );
   const raw = (await compose(mail)).toString();
   assert.match(raw, /To: hiring@example.org/);
   assert.match(raw, /Resume\.pdf/);

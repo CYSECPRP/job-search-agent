@@ -17,6 +17,9 @@ import {
 } from "lucide-react";
 import {
   siCloudflare,
+  siDatabricks,
+  siMongodb,
+  siOkta,
   siPostman,
   siRazorpay,
   siStripe,
@@ -33,6 +36,7 @@ import {
   siShopify,
   type SimpleIcon,
 } from "simple-icons";
+import type { ToolTarget } from "../domain/catalog.ts";
 import type {
   Command,
   IntegrationCommand,
@@ -41,7 +45,9 @@ import type {
 import { day, type Job, type Snapshot } from "../domain/workspace.ts";
 
 export const views = {
-  matches: "Job matches",
+  matches: "Live jobs",
+  approvals: "Approval inbox",
+  tools: "Workbench",
   today: "Today",
   saved: "Saved jobs",
   tracker: "Applications",
@@ -73,8 +79,14 @@ export type DialogKey =
   | "delete"
   | "kit"
   | "email";
-export type DialogState = { kind: DialogKey; id?: string };
-export type Tab = "Overview" | "Match report" | "Application kit" | "Activity";
+export type DialogState = { kind: DialogKey; id?: string; start?: ToolTarget };
+export const interviewTabs = ["Plan", "Practice", "Debrief", "Offer"] as const;
+export type Tab =
+  | "Overview"
+  | "Match report"
+  | "Application kit"
+  | "Activity"
+  | (typeof interviewTabs)[number];
 export type Notice = { text: string; error: boolean };
 
 export type Context = {
@@ -87,7 +99,7 @@ export type Context = {
   setQuery: (value: string) => void;
   navigate: (view: View, id?: string, tab?: Tab) => void;
   dialog: DialogState | null;
-  open: (kind: DialogKey, id?: string) => void;
+  open: (kind: DialogKey, id?: string, start?: ToolTarget) => void;
   close: () => void;
   notice: Notice | null;
   notify: (text: string, error?: boolean) => void;
@@ -101,6 +113,7 @@ export type Context = {
     signal: AbortSignal,
   ) => Promise<ArrayBuffer>;
   signOut: () => void;
+  linkLinkedIn: () => void;
 };
 export const App = createContext<Context | null>(null);
 export function useApp() {
@@ -111,6 +124,9 @@ export function useApp() {
 
 const brands: Record<string, SimpleIcon> = {
   cloudflare: siCloudflare,
+  databricks: siDatabricks,
+  mongodb: siMongodb,
+  okta: siOkta,
   stripe: siStripe,
   postman: siPostman,
   atlassian: siAtlassian,
@@ -151,7 +167,7 @@ export function Logo({
 export function Brand() {
   return (
     <span className="brand">
-      <img src="/rolelane.svg" width="33" height="33" alt="" />
+      <img src="./rolelane.svg" width="33" height="33" alt="" />
       Rolelane
     </span>
   );
@@ -225,9 +241,48 @@ export function EmployerContext({ job }: { job: Job }) {
               {Date.now() - Date.parse(research.checked) > 7 * day &&
                 " · Expired"}
             </small>
-            {research.excerpts.map((excerpt, index) => (
-              <p key={index}>{excerpt}</p>
-            ))}
+            {!!research.unavailable && (
+              <small>{research.unavailable} approved sources unavailable</small>
+            )}
+            {research.pages?.length
+              ? research.pages.map((page) => (
+                  <section key={page.url}>
+                    <a
+                      className="link"
+                      href={page.url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {new URL(page.url).pathname}
+                    </a>
+                    {page.excerpts.map((line, index) => (
+                      <p key={index}>
+                        <strong>
+                          {/machine learning|\bai\b|model|engineering|technology/i.test(
+                            line,
+                          )
+                            ? "Technology"
+                            : /release|launch|expand|announce/i.test(line)
+                              ? "Developments"
+                              : /culture|team|mentor|people/i.test(line)
+                                ? "Culture"
+                                : "Company"}{" "}
+                          /{" "}
+                        </strong>
+                        {line}
+                      </p>
+                    ))}
+                  </section>
+                ))
+              : research.excerpts.map((excerpt, index) => (
+                  <p key={index}>{excerpt}</p>
+                ))}
+            {!!research.contacts?.length && (
+              <small>
+                {research.contacts.length} published contact references in
+                Outreach
+              </small>
+            )}
           </>
         )}
         <Button
@@ -464,11 +519,13 @@ export const dateLabel = (at: string) =>
     : "Unknown";
 export function age(at: string) {
   const elapsed = Math.max(0, Date.now() - new Date(at).getTime());
-  return elapsed < 3600000
+  return elapsed < 60000
     ? "Just now"
-    : elapsed < day
-      ? `${Math.floor(elapsed / 3600000)}h ago`
-      : `${Math.floor(elapsed / day)}d ago`;
+    : elapsed < 3600000
+      ? `${Math.floor(elapsed / 60000)}m ago`
+      : elapsed < day
+        ? `${Math.floor(elapsed / 3600000)}h ago`
+        : `${Math.floor(elapsed / day)}d ago`;
 }
 export function saveBlob(
   name: string,

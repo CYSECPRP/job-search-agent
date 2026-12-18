@@ -6,6 +6,12 @@ import {
   researchUrl,
 } from "../src/server/research.ts";
 import { sampleWorkspace } from "../src/domain/sample.ts";
+import {
+  decisionBrief,
+  publicContacts,
+  relatedPostings,
+} from "../src/domain/report.ts";
+import { evaluate } from "../src/domain/evaluation.ts";
 
 test("the official context is independent of posting links and excludes instructions and navigation", async () => {
   const job = sampleWorkspace().jobs[0];
@@ -25,4 +31,33 @@ test("the official context is independent of posting links and excludes instruct
   assert.deepEqual(context.excerpts, [excerpt]);
   assert.equal(copiedPhrases(excerpt, excerpt, "").length, 4);
   assert.deepEqual(copiedPhrases(excerpt, excerpt, excerpt), []);
+});
+
+test("brief cites requirement weighting, flags likely reposts and respects explicit eligibility", () => {
+  const workspace = sampleWorkspace();
+  const role = workspace.jobs[0];
+  role.source = "Manual";
+  role.description =
+    "Requirements:\nPython\nGerman fluency required. No visa sponsorship.\nPreferred skills:\nJava";
+  workspace.jobs.push({ ...role, id: "other" });
+  const fit = evaluate(role, workspace.profile, {
+    ...workspace.preferences,
+    needsSponsor: true,
+    languages: "English",
+  });
+  assert.ok(fit.conflicts.includes("Required sponsorship unavailable"));
+  assert.ok(fit.conflicts.includes("Required language: German"));
+  assert.equal(
+    fit.requirements.find((term) => term.skill === "Java")?.basis,
+    "Preferred section",
+  );
+  assert.equal(relatedPostings(workspace, role)[0].similarity, 100);
+  assert.equal(decisionBrief(workspace, role, fit).lines.length, 8);
+  assert.deepEqual(
+    publicContacts(
+      "Recruiter: team@example.org\nAccessibility contact: access@example.org",
+      role.url || "JD",
+    ).map((item) => item.email),
+    ["team@example.org"],
+  );
 });

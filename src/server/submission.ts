@@ -9,11 +9,15 @@ import {
   type Job,
   type Workspace,
 } from "../domain/workspace.ts";
-import { hasApplied, pending, preflight } from "../domain/application.ts";
+import {
+  hasApplied,
+  pending,
+  preflight,
+  postingTerms,
+} from "../domain/application.ts";
 import { localMode, reserve, save } from "./store.ts";
-import { pdf } from "./documents.ts";
 import { fetchPosting, sameRole } from "./discovery.ts";
-import { unsupported } from "./kit.ts";
+import { kitPdf, unsupported } from "./kit.ts";
 
 const routeSchema = z.object({
   company: z.string(),
@@ -64,9 +68,46 @@ export function attachmentKinds(job: Job) {
     : [docs.attach];
 }
 
+export function reviewKey(workspace: Workspace, job: Job) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        workspace.profileVersion,
+        job.id,
+        job.stage,
+        job.kits[0]?.id,
+        job.company,
+        job.title,
+        job.description,
+        job.location,
+        job.mode,
+        job.type,
+        job.salary,
+        job.deadline,
+        job.url,
+        job.applyUrl,
+        job.formUrl,
+        job.resolvedForm?.original,
+        job.resolvedForm?.target,
+        job.verifiedAt,
+        !!job.closed,
+        job.submission?.at,
+        job.submission?.state,
+        job.automation?.state,
+        job.questions.map((field) => [
+          field.prompt,
+          field.required,
+          field.limit,
+          field.unit,
+        ]),
+      ]),
+    )
+    .digest("hex");
+}
+
 export async function envelope(
   owner: string,
-  revision: number,
+  _revision: number,
   workspace: Workspace,
   job: Job,
   from: string,
@@ -103,7 +144,7 @@ export async function envelope(
   const attachments = await Promise.all(
     attachmentKinds(job).map(async (kind) => ({
       filename: `${kind.replace(" ", "-")}.pdf`,
-      content: await pdf(docs[kind], docs.style, kit.created),
+      content: await kitPdf(owner, kit, kind),
     })),
   );
   const digest = attachments.map((file) =>
@@ -111,13 +152,9 @@ export async function envelope(
   );
   const snapshot = [
     owner,
-    revision,
-    job.id,
-    job.company,
-    job.title,
-    job.url,
-    job.description,
-    kit.id,
+    reviewKey(workspace, job),
+    docs.questions.map((question) => [question.prompt, question.answer]),
+    attachmentKinds(job),
     from,
     to,
     expires,
@@ -276,8 +313,7 @@ export async function gmail(
     const current = await fetchPosting(job.board, job.remoteId);
     if (
       current.description !== job.description ||
-      current.title !== job.title ||
-      current.url !== job.url ||
+      postingTerms(current) !== postingTerms(job) ||
       (current.deadline && current.deadline < iso().slice(0, 10))
     )
       throw new Problem(

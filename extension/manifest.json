@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Rolelane Form Assistant",
+  "version": "1.0.0",
+  "description": "Fill a verified application on the active page. Submission stays with you.",
+  "permissions": ["activeTab", "scripting", "storage", "alarms"],
+  "externally_connectable": { "matches": ["http://127.0.0.1/*"] },
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "Fill staged Rolelane application" }
+}

@@ -18,10 +18,12 @@ import { hasApplied, pending } from "../domain/application.ts";
 import { coaching, replySuggestion } from "../domain/coach.ts";
 import { inboxHeaders, type MailHint } from "../domain/reply.ts";
 import { evaluate } from "../domain/evaluation.ts";
+import { outreachNote, publicContacts } from "../domain/report.ts";
 import {
   followUp,
   iso,
   outcomes,
+  type Contact,
   type Job,
   type Stage,
 } from "../domain/workspace.ts";
@@ -408,9 +410,259 @@ function Reply({ job }: { job: Job }) {
   );
 }
 
+function Contacts({
+  job,
+  expanded,
+  select,
+}: {
+  job: Job;
+  expanded: boolean;
+  select: (value: string) => void;
+}) {
+  const {
+    data: { workspace },
+    busy,
+    run,
+  } = useApp();
+  const [draft, setDraft] = useState<Contact>({
+    name: "",
+    email: "",
+    role: "Recruiter",
+    source: "",
+  });
+  const [source, setSource] = useState("");
+  const fit = evaluate(job, workspace.profile, workspace.preferences);
+  const contacts = job.contacts ?? [];
+  const suggestions = [
+    ...publicContacts(job.description, "Job description"),
+    ...(job.research?.contacts ?? []),
+    ...publicContacts(source, "Pasted public contact details"),
+  ];
+  const candidates = [
+    ...new Map(
+      suggestions
+        .filter(
+          (item) => !contacts.some((contact) => contact.email === item.email),
+        )
+        .map((item) => [item.email, item]),
+    ).values(),
+  ];
+  const save = async (items: Contact[]) => {
+    if (
+      await run(
+        { action: "contacts", id: job.id, contacts: items, confirm: true },
+        "Contact list updated. No message sent.",
+      )
+    )
+      setDraft({ name: "", source: "", email: "", role: "Recruiter" });
+  };
+  return (
+    <details open={expanded}>
+      <summary>
+        Hiring contacts / {contacts.length} saved / {candidates.length}{" "}
+        suggested
+      </summary>
+      <div className="stack compact py-3">
+        <Field label="Public recruiting excerpt (local only)">
+          <textarea
+            rows={2}
+            maxLength={5000}
+            value={source}
+            onChange={(event) => setSource(event.target.value)}
+          />
+        </Field>
+        {candidates.map((item) => (
+          <button
+            className="task-row"
+            key={item.email}
+            onClick={() => setDraft(item)}
+          >
+            <span>
+              <strong>{item.email}</strong>
+              <br />
+              <small>{item.source}</small>
+            </span>
+            <Plus size={16} />
+          </button>
+        ))}
+        <div className="form-grid">
+          <Field label="Contact or team">
+            <input
+              maxLength={90}
+              value={draft.name}
+              onChange={(event) =>
+                setDraft({ ...draft, name: event.target.value })
+              }
+            />
+          </Field>
+          <Field label="Contact type">
+            <select
+              value={draft.role}
+              onChange={(event) =>
+                setDraft({
+                  ...draft,
+                  role: event.target.value as Contact["role"],
+                })
+              }
+            >
+              {["Recruiter", "Hiring manager", "Team peer"].map((role) => (
+                <option key={role}>{role}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Published email (optional)">
+            <input
+              type="email"
+              maxLength={180}
+              value={draft.email}
+              onChange={(event) =>
+                setDraft({ ...draft, email: event.target.value })
+              }
+            />
+          </Field>
+          <Field label="Source">
+            <input
+              maxLength={250}
+              value={draft.source}
+              onChange={(event) =>
+                setDraft({ ...draft, source: event.target.value })
+              }
+            />
+          </Field>
+        </div>
+        <Button
+          icon={Check}
+          disabled={
+            !!busy || !draft.name || !draft.source || contacts.length >= 25
+          }
+          onClick={() => void save([...contacts, draft])}
+        >
+          Save verified contact
+        </Button>
+        {contacts.map((item, index) => (
+          <div key={index} className="data-row">
+            <div>
+              <strong>{item.name}</strong>
+              <p>
+                {item.role} / {item.email}
+              </p>
+              <small>{item.source}</small>
+            </div>
+            <Button onClick={() => select(outreachNote(item, job, fit))}>
+              Draft short note
+            </Button>
+            <IconButton
+              icon={Trash2}
+              label={`Remove ${item.name}`}
+              onClick={() =>
+                void save(contacts.filter((contact) => contact !== item))
+              }
+            />
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+function Pitch({
+  job,
+  compose,
+}: {
+  job: Job;
+  compose: (text: string) => void;
+}) {
+  const {
+    data: { workspace },
+  } = useApp();
+  const [idea, setIdea] = useState("");
+  const [evidence, setEvidence] = useState("");
+  const [goal, setGoal] = useState("");
+  const fit = evaluate(job, workspace.profile, workspace.preferences);
+  const signals = [
+    ...(job.research?.pages ?? []).flatMap((page) =>
+      page.excerpts.map((line) => ({ url: page.url, line })),
+    ),
+    ...workspace.jobs
+      .filter(
+        (item) =>
+          item.company === job.company &&
+          item.url &&
+          !item.closed &&
+          item.stage !== "Hidden",
+      )
+      .slice(0, 5)
+      .map((item) => ({
+        url: item.url,
+        line: `Advertised role: ${item.title}`,
+      })),
+  ];
+  const signal = signals.find((item) => item.line === evidence);
+  const topics = fit.matched.slice(0, 3).map((term) => term.skill);
+  return (
+    <div className="stack compact">
+      <Field label="Verified company signal">
+        <select
+          value={evidence}
+          onChange={(event) => setEvidence(event.target.value)}
+        >
+          <option value="">Choose a published signal</option>
+          {signals.map((item, index) => (
+            <option key={index} value={item.line}>
+              {item.line.slice(0, 120)}
+            </option>
+          ))}
+        </select>
+      </Field>
+      {signal && (
+        <a href={signal.url} className="link" rel="noreferrer" target="_blank">
+          {signal.url}
+        </a>
+      )}
+      <div className="tag-set">
+        {topics.map((topic) => (
+          <button
+            key={topic}
+            className="tag"
+            onClick={() => setIdea(`${topic} pilot`)}
+          >
+            {topic} pilot
+          </button>
+        ))}
+      </div>
+      <Field label="Proposed project or unposted role">
+        <input
+          value={idea}
+          maxLength={140}
+          onChange={(event) => setIdea(event.target.value)}
+        />
+      </Field>
+      <Field label="Measurable pilot and delivery plan">
+        <textarea
+          rows={3}
+          value={goal}
+          maxLength={500}
+          onChange={(event) => setGoal(event.target.value)}
+        />
+      </Field>
+      <Button
+        disabled={!signal || !idea.trim() || !goal.trim()}
+        onClick={() =>
+          compose(
+            `Proposal: ${idea} at ${job.company}\n\nHello,\n\nI noticed this signal: ${evidence}\nSource: ${signal?.url}\n\nI am proposing a possible project, not assuming a vacancy. ${goal.trim()}\n\n${topics.length ? `My experience includes ${topics.join(", ")}. ` : ""}Would this be useful to your team? I would like to agree on scope, success criteria and budget before starting.\n\nBest regards,\n${workspace.profile.name}`,
+          )
+        }
+      >
+        Draft sourced pitch
+      </Button>
+    </div>
+  );
+}
+
 function Outreach({ job }: { job: Job }) {
   const {
     data: { workspace },
+    dialog,
     run,
     busy,
     close,
@@ -422,20 +674,31 @@ function Outreach({ job }: { job: Job }) {
       job,
       {
         ...workspace.profile,
+        proofs: version ? [] : workspace.profile.proofs,
+        layout: version ? "standard" : workspace.profile.layout,
         cv: version?.docs[version.docs.attach] || workspace.profile.cv,
       },
       workspace.preferences,
     ),
     workspace.profile.name,
   );
-  const [kind, setKind] = useState<keyof typeof advice.outreach>(
+  const start = dialog?.start;
+  const suggested =
     job.stage === "Interview"
       ? "Thank you"
       : job.stage === "Offer"
         ? "Negotiation"
         : hasApplied(job)
           ? "Follow-up"
-          : "Referral",
+          : "Referral";
+  const [kind, setKind] = useState<keyof typeof advice.outreach>(
+    start === "pitch"
+      ? "Unposted role"
+      : start === "proposal"
+        ? "Proposal"
+        : start === "followup"
+          ? "Follow-up"
+          : suggested,
   );
   const [text, setText] = useState(advice.outreach[kind]);
   const [confirmed, setConfirmed] = useState(false);
@@ -446,6 +709,15 @@ function Outreach({ job }: { job: Job }) {
         <strong>
           {job.title} · {job.company}
         </strong>
+        <Contacts
+          job={job}
+          expanded={start === "contacts"}
+          select={(note) => {
+            setKind("Referral");
+            setText(note);
+            setConfirmed(false);
+          }}
+        />
         <Field label="Draft type">
           <select
             value={kind}
@@ -462,6 +734,9 @@ function Outreach({ job }: { job: Job }) {
             ))}
           </select>
         </Field>
+        {(kind === "Unposted role" || kind === "Proposal") && (
+          <Pitch job={job} compose={setText} />
+        )}
         <Field label="Draft only">
           <textarea
             rows={9}
@@ -471,6 +746,21 @@ function Outreach({ job }: { job: Job }) {
         </Field>
         <div className="actions">
           <Copy text={text} />
+          <Button
+            disabled={!text.trim() || !!busy || text.length > 4800}
+            onClick={() =>
+              void run(
+                {
+                  action: "note",
+                  id: job.id,
+                  note: `${kind} draft (not sent):\n${text}`,
+                },
+                "Saved as an unsent draft in Activity",
+              )
+            }
+          >
+            Save draft
+          </Button>
           <a className="btn" href={`mailto:?body=${encodeURIComponent(text)}`}>
             <Mail size={16} />
             Open mail app
@@ -513,7 +803,9 @@ function Outreach({ job }: { job: Job }) {
 function Agent() {
   const { data, run, busy, jobId, dialog } = useApp();
   const { workspace } = data;
-  const [id, setId] = useState(dialog?.id || jobId || "");
+  const [id, setId] = useState(
+    dialog?.id || workspace.jobs.find((job) => job.id === jobId)?.id || "",
+  );
   const [prompt, setPrompt] = useState("");
   const [ai, setAi] = useState(false);
   const chat = useRef<HTMLDivElement>(null);
@@ -530,7 +822,7 @@ function Agent() {
         <div className="row between">
           <div className="tag yes">
             <Sparkles size={15} />
-            {ai ? "OpenAI" : "Local guidance"}
+            {ai ? data.aiProvider : "Local guidance"}
           </div>
           {workspace.chat.length > 0 && (
             <IconButton
@@ -582,7 +874,7 @@ function Agent() {
         </div>
         {data.ai && (
           <CheckField
-            label={`Use OpenAI with resume excerpts, selected posting and recent chat (${data.limit - data.used} calls left)`}
+            label={`Use ${data.aiProvider} with resume excerpts, selected posting and recent AI chat (${data.limit - data.used} calls left)`}
             disabled={data.used >= data.limit}
             checked={ai}
             onChange={setAi}

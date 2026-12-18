@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   Bell,
   Bookmark,
@@ -10,20 +10,25 @@ import {
   Compass,
   FileStack,
   FlaskConical,
+  Inbox,
   ListChecks,
   Menu,
   MessagesSquare,
+  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Radar,
   Search,
   Settings2,
   Sparkles,
+  Sun,
   Target,
+  Wrench,
   X,
   type LucideIcon,
 } from "lucide-react";
 import { followUp } from "../domain/workspace.ts";
+import { inboxStage } from "../domain/application.ts";
 import { Brand, IconButton, useApp, views, type View } from "./shared";
 import { Intake } from "./intake";
 import { KitDialogs } from "./kit";
@@ -32,8 +37,10 @@ import { FollowDialogs } from "./follow";
 const links: [View, LucideIcon][] = [
   ["today", ListChecks],
   ["matches", Compass],
+  ["approvals", Inbox],
   ["saved", Bookmark],
   ["tracker", BriefcaseBusiness],
+  ["tools", Wrench],
   ["documents", FileStack],
   ["interviews", MessagesSquare],
   ["skills", Target],
@@ -52,6 +59,15 @@ export function Shell({ children }: { children: ReactNode }) {
   } = useApp();
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
+  const [dark, setDark] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      localStorage.getItem("rolelane-theme") === "dark",
+  );
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    localStorage.setItem("rolelane-theme", dark ? "dark" : "light");
+  }, [dark]);
   const { profile, jobs, preferences } = workspace;
   const initial = profile.name
     .split(" ")
@@ -81,6 +97,7 @@ export function Shell({ children }: { children: ReactNode }) {
     >
       <Icon size={19} strokeWidth={1.8} />
       <span>{views[key]}</span>
+      {key === "approvals" && <b>{jobs.filter(inboxStage).length}</b>}
       {key === "saved" && (
         <b>
           {jobs.filter((job) => job.saved && job.stage !== "Hidden").length}
@@ -131,9 +148,9 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
         <nav aria-label="Workspace">
           <h2>Workspace</h2>
-          {links.slice(0, 4).map(link)}
+          {links.slice(0, 5).map(link)}
           <h2>Career tools</h2>
-          {links.slice(4).map(link)}
+          {links.slice(5).map(link)}
         </nav>
         <div className="rail-tail">
           <button
@@ -150,12 +167,19 @@ export function Shell({ children }: { children: ReactNode }) {
             </span>
             <span className="schedule">
               {preferences.interval
-                ? `Every ${preferences.interval} hours`
+                ? `Every ${Math.round(preferences.interval * 60)} min`
                 : "Manual scans"}{" "}
               <ChevronRight size={14} />
             </span>
           </button>
-          {link(["settings", Settings2])}
+          <div className="rail-settings">
+            {link(["settings", Settings2])}
+            <IconButton
+              icon={dark ? Sun : Moon}
+              label={dark ? "Light theme" : "Dark theme"}
+              onClick={() => setDark(!dark)}
+            />
+          </div>
           <button
             className="profile-nav"
             title="My profile"
@@ -205,7 +229,8 @@ export function Shell({ children }: { children: ReactNode }) {
               placeholder="Search jobs"
               value={query}
               onChange={(event) => {
-                if (!["matches", "saved"].includes(view)) navigate("matches");
+                if (!["matches", "saved", "approvals"].includes(view))
+                  navigate("matches");
                 setQuery(event.target.value);
               }}
             />
