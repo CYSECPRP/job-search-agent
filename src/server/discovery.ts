@@ -58,7 +58,7 @@ export function registry(personal: Board[] = []) {
   return enabled;
 }
 
-function boardUrl(board: Board, id?: string) {
+export function boardUrl(board: Board, id?: string) {
   boardSchema.parse(board);
   if (board.provider === "Portal") {
     const portal = portals().find((item) => item.slug === board.slug);
@@ -179,7 +179,11 @@ function questionList(raw: unknown): Question[] {
     .slice(0, 30);
 }
 
-export function parsePosting(board: Board, raw: unknown): Posting | undefined {
+export function parsePosting(
+  board: Board,
+  raw: unknown,
+  allowSummary = false,
+): Posting | undefined {
   const item = object(raw);
   if (item.isListed === false || item.internal_job_id === null) return;
   const categories = object(item.categories);
@@ -194,9 +198,6 @@ export function parsePosting(board: Board, raw: unknown): Posting | undefined {
       : /^[\w-]{1,100}$/.test(remoteId))
   )
     return;
-  const incomplete =
-    (pagedBoard(board) || board.provider === "Portal") &&
-    item.incomplete === true;
   const company =
     string(item.company_name) ||
     board.slug.charAt(0).toUpperCase() + board.slug.slice(1);
@@ -243,6 +244,10 @@ export function parsePosting(board: Board, raw: unknown): Posting | undefined {
     .filter(Boolean)
     .join("\n\n")
     .slice(0, 32000);
+  const incomplete =
+    ((pagedBoard(board) || board.provider === "Portal") &&
+      item.incomplete === true) ||
+    (allowSummary && description.trim().length < 30);
   const range = object(item.salaryRange);
   const salary =
     string(

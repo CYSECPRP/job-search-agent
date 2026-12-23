@@ -19,6 +19,11 @@ import {
   type PublicFeed,
 } from "../domain/public-jobs.ts";
 import { applicationDraft, type LocalDraft } from "../domain/public-kit.ts";
+import {
+  freshJobs,
+  matchesRules,
+  type AgentRules,
+} from "../domain/job-agent.ts";
 import { LocalDialog, resumeText } from "./public-tools";
 import { Button, CheckField, Field, IconButton, saveBlob } from "./shared";
 
@@ -32,6 +37,8 @@ export function useApplicationDesk(
   live: PublicFeed[],
   queue: string[],
   applySkills: (skills: string[]) => void,
+  rules: AgentRules,
+  skills: string[],
 ) {
   const [profile, setProfile] = useState<Profile>();
   const [editing, edit] = useState(false);
@@ -40,6 +47,8 @@ export function useApplicationDesk(
   const [drafts, setDrafts] = useState<Record<string, LocalDraft>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const current = jobs.find((job) => job.key === target);
+  const eligible =
+    automatic && queue.length ? new Set(freshJobs(live)) : undefined;
   const needed = (id: string) => !drafts[id] && !errors[id];
   const next =
     profile &&
@@ -51,7 +60,9 @@ export function useApplicationDesk(
             .map((id) => needed(id) && jobs.find((item) => item.key === id))
             .find(
               (item): item is Opening =>
-                !!item && live.some((feed) => feed.jobs.includes(item)),
+                !!item &&
+                !!eligible?.has(item) &&
+                matchesRules(item, rules, skills),
             )
         : undefined);
 
@@ -68,6 +79,10 @@ export function useApplicationDesk(
         if (!detail)
           throw new Problem("The employer has changed or removed this role.");
         if (controller.signal.aborted) return;
+        if (!current && !matchesRules(detail.job, rules, skills))
+          throw new Problem(
+            "The current posting no longer matches your search rules.",
+          );
         const draft = applicationDraft(detail, candidate);
         setDrafts((previous) => ({ ...previous, [job.key]: draft }));
       } catch (error) {
@@ -83,7 +98,7 @@ export function useApplicationDesk(
     }
     void prepare(next, profile);
     return () => controller.abort();
-  }, [next, profile]);
+  }, [next, profile, current, rules, skills]);
 
   function confirm(candidate?: Profile, auto = false) {
     setDrafts({});

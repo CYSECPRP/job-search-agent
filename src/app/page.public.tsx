@@ -35,20 +35,27 @@ import {
 } from "lucide-react";
 import {
   employers,
+  indexOrigin,
+  indexRequest,
   publicDetail,
   publicFeed,
-  validOpening,
+  pullIndex,
+  trustedFeeds,
+  visibleJobs,
   type Opening,
   type PublicFeed,
 } from "../domain/public-jobs.ts";
 import {
   defaultFilters,
+  freshJobs,
   rankedJobs,
   searchFilters,
   skillCoverage,
   type SearchFilters,
 } from "../domain/job-agent.ts";
 import { AgentSettings, useSearchAgent } from "../ui/public-agent";
+import { coverage, JobSources, type Connection } from "../ui/public-directory";
+import { sourceFor } from "../domain/public-sources.ts";
 import {
   LocalDialog,
   SkillPicker,
@@ -89,33 +96,39 @@ function useListings() {
   const [feeds, setFeeds] = useState<PublicFeed[]>([]);
   const [live, setLive] = useState<PublicFeed[]>([]);
   const previous = useRef<PublicFeed[]>([]);
+  const cursor = useRef("");
+  const [connection, connect] = useState<Connection>("Connecting");
   const [cycle, setCycle] = useState(0);
   const [pending, setPending] = useState(true);
   const [unavailable, setUnavailable] = useState<string[]>([]);
   useEffect(() => {
     const controller = new AbortController();
     const signal = controller.signal;
-    async function update() {
-      setPending(true);
-      if (!previous.current.length) {
+    const base = indexOrigin();
+    let busy = false;
+    async function update(background = false) {
+      if (
+        busy ||
+        signal.aborted ||
+        (background && document.visibilityState === "hidden")
+      )
+        return;
+      busy = true;
+      if (!background) setPending(true);
+      if (!previous.current.length || !base) {
         try {
-          const snapshot = await fetch("./openings.json", {
-            signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
-          });
+          const snapshot = await fetch("./openings.json", indexRequest(signal));
           if (snapshot.ok) {
-            const data: PublicFeed[] = await snapshot.json();
+            const data = trustedFeeds(await snapshot.json());
             if (signal.aborted) return;
-            if (
-              Array.isArray(data) &&
-              data.every((feed) => Array.isArray(feed.jobs))
-            ) {
-              previous.current = data.map((feed) => ({
-                ...feed,
-                jobs: feed.jobs.filter(
-                  (job) =>
-                    validOpening(job) && job.key.startsWith(feed.slug + "-"),
-                ),
-              }));
+            if (data.length) {
+              const merged = new Map(
+                previous.current.map((feed) => [feed.slug, feed]),
+              );
+              for (const feed of data)
+                if ((merged.get(feed.slug)?.checked ?? "") <= feed.checked)
+                  merged.set(feed.slug, feed);
+              previous.current = [...merged.values()];
               setFeeds(previous.current);
             }
           }
@@ -123,12 +136,41 @@ function useListings() {
           if (signal.aborted) return;
         }
       }
+      if (base) {
+        try {
+          const result = await pullIndex(
+            base,
+            previous.current,
+            cursor.current,
+            signal,
+          );
+          if (signal.aborted) return;
+          cursor.current = result.cursor;
+          previous.current = result.feeds;
+          setFeeds(result.feeds);
+          setLive(result.feeds);
+          connect("Index online");
+        } catch {
+          if (signal.aborted) return;
+          setLive([]);
+          connect("Offline");
+        } finally {
+          if (!signal.aborted) setPending(false);
+          busy = false;
+        }
+        return;
+      }
+      connect("Snapshot");
+      if (background) {
+        busy = false;
+        return;
+      }
       const failed: string[] = [];
-      const next: PublicFeed[] = [];
+      const next = new Map(previous.current.map((feed) => [feed.slug, feed]));
       const fresh: PublicFeed[] = [];
       for (let start = 0; start < employers.length; start += 6) {
         if (signal.aborted) return;
-        const batch = await Promise.all(
+        await Promise.all(
           employers.slice(start, start + 6).map(async (employer) => {
             const prior = previous.current.find(
               (feed) => feed.slug === employer.slug,
@@ -139,30 +181,49 @@ function useListings() {
                 AbortSignal.any([signal, AbortSignal.timeout(15000)]),
                 prior,
               );
-              fresh.push(result);
-              return result;
+              if (signal.aborted) return;
+              const checked = {
+                ...result,
+                jobs: result.jobs.map((job) => ({
+                  ...job,
+                  verified: result.checked,
+                  unconfirmed: false,
+                })),
+              };
+              fresh.push(checked);
+              next.set(result.slug, checked);
+              setFeeds([...next.values()]);
             } catch {
               failed.push(employer.name);
-              return prior;
+              if (prior)
+                next.set(prior.slug, { ...prior, status: "unavailable" });
             }
           }),
         );
-        next.push(...batch.filter((feed) => feed !== undefined));
       }
       if (signal.aborted) return;
-      previous.current = next;
+      previous.current = [...next.values()];
       setFeeds(previous.current);
       setLive(fresh);
       setUnavailable(failed);
       setPending(false);
+      busy = false;
     }
     void update();
-    return () => controller.abort();
+    const resume = () => void update(true);
+    const timer = setInterval(resume, base ? 15000 : 300000);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", resume);
+    };
   }, [cycle]);
   return {
     feeds,
     live,
     pending,
+    connection,
     unavailable,
     refresh: () => setCycle((value) => value + 1),
   };
@@ -333,7 +394,9 @@ function OpeningDetails({
                 : current.company}
           </span>
           <span>
-            {current.captured ? "Imported by you" : "Source: Greenhouse"}
+            {current.captured
+              ? "Imported by you"
+              : `Source: ${sourceFor(current.origin?.board)?.provider ?? "Greenhouse"}`}
           </span>
         </small>
         {queueControl}
@@ -369,7 +432,9 @@ function OpeningDetails({
 }
 
 export default function PublicJobs() {
-  const { feeds, live, pending, unavailable, refresh } = useListings();
+  const { feeds, live, pending, unavailable, refresh, connection } =
+    useListings();
+  const summary = coverage(feeds, live, connection);
   const tracker = useApplications();
   const [filters, setFilters] = useState(defaultFilters);
   const [showFilters, setShowFilters] = useState(false);
@@ -418,15 +483,19 @@ export default function PublicJobs() {
   }, [dark]);
   const query = useDeferredValue(filters.query.trim().toLowerCase());
   const today = new Date().toISOString().slice(0, 10);
-  const jobs = feeds
-    .flatMap((feed) => feed.jobs)
-    .concat(imports)
-    .filter((job) => !job.deadline || job.deadline >= today);
+  const jobs = [...visibleJobs(feeds), ...imports];
+  const cached = new Set(
+    summary.rows
+      .filter((row) => !["Checked", "Partial"].includes(row.status))
+      .map((row) => row.key),
+  );
   const desk = useApplicationDesk(
     jobs,
     live,
     agent.running ? agent.queue : [],
     setSkills,
+    agent.rules,
+    skills,
   );
   const pool = jobs.filter((job) => {
     if (view === "Hidden") return agent.dismissed.includes(job.key);
@@ -456,6 +525,7 @@ export default function PublicJobs() {
     change({
       ...defaultFilters,
       country: next === "Jobs" ? "India" : "Worldwide",
+      family: next === "Jobs" ? "All tech" : "All roles",
     });
   };
   const queueControl = (job: Opening) => {
@@ -531,7 +601,6 @@ export default function PublicJobs() {
       ))}
     </select>
   );
-  const checked = feeds.map((feed) => feed.checked).sort()[0];
   const status = agent.running
     ? "Running"
     : agent.rules.enabled
@@ -554,6 +623,7 @@ export default function PublicJobs() {
   const defaults = {
     ...defaultFilters,
     country: view === "Jobs" ? ("India" as const) : ("Worldwide" as const),
+    family: view === "Jobs" ? ("All tech" as const) : ("All roles" as const),
   };
   const changed = Object.entries(defaults).some(
     ([name, value]) => filters[name as keyof SearchFilters] !== value,
@@ -597,7 +667,7 @@ export default function PublicJobs() {
           <button onClick={() => setSources(true)}>
             <Globe2 size={18} />
             <span>Job sources</span>
-            <b>{feeds.length}</b>
+            <b>{summary.hiring}</b>
           </button>
         </nav>
         <div className="public-meter">
@@ -726,12 +796,14 @@ export default function PublicJobs() {
                 onClick={() => setSources(true)}
               >
                 <span
-                  className={unavailable.length ? "attention" : "healthy"}
+                  className={
+                    connection !== "Index online" ? "attention" : "healthy"
+                  }
                 />
-                {pending ? "Refreshing..." : `${feeds.length} employers`}{" "}
-                {checked && !pending && (
-                  <span className="public-time">{age(checked)}</span>
-                )}
+                {pending
+                  ? "Refreshing..."
+                  : `${summary.hiring} hiring in India`}{" "}
+                {!pending && <span className="public-time">{connection}</span>}
               </button>
             </div>
           </FlightBand>
@@ -758,12 +830,21 @@ export default function PublicJobs() {
               Early career
             </button>
             <div className={`public-filters${showFilters ? " expanded" : ""}`}>
-              {select("level", "Career level", [
-                "All levels",
-                "Early career",
-                "Internship",
-                "Graduate",
-              ])}
+              {select(
+                "family",
+                "Tech family",
+                searchFilters.shape.family.unwrap().options,
+              )}
+              {select(
+                "level",
+                "Career level",
+                searchFilters.shape.level.unwrap().options,
+              )}
+              {select(
+                "contract",
+                "Employment type",
+                searchFilters.shape.contract.unwrap().options,
+              )}
               {select("mode", "Work arrangement", [
                 "Work mode",
                 "Remote",
@@ -772,20 +853,18 @@ export default function PublicJobs() {
               ])}
               {select("company", "Company", [
                 "All companies",
-                ...employers.map((item) => item.name).sort(),
+                ...summary.companies,
               ])}
-              {select("posted", "Posting age", [
-                "Any time",
-                "24 hours",
-                "3 days",
-                "7 days",
-                "30 days",
-              ])}
-              {select("sort", "Sort jobs", [
-                "Recommended",
-                "Newest",
-                "Company",
-              ])}
+              {select(
+                "posted",
+                "Posting age",
+                searchFilters.shape.posted.unwrap().options,
+              )}
+              {select(
+                "sort",
+                "Sort jobs",
+                searchFilters.shape.sort.unwrap().options,
+              )}
               <button
                 className="link public-hidden"
                 onClick={() => go("Hidden")}
@@ -809,10 +888,18 @@ export default function PublicJobs() {
               onClick={refresh}
             />
           </div>
+          {connection === "Offline" && (
+            <small role="status">
+              Live index unavailable. Showing the last snapshot.
+            </small>
+          )}
           {unavailable.length > 0 && (
             <small role="status">
-              Refresh unavailable: {unavailable.join(", ")}. Earlier listings
-              may be out of date.
+              Refresh unavailable: {unavailable.slice(0, 2).join(", ")}
+              {unavailable.length > 2
+                ? ` and ${unavailable.length - 2} more`
+                : ""}
+              . Earlier listings may be out of date.
             </small>
           )}
           {(sessionOnly || agent.temporary) && (
@@ -854,8 +941,16 @@ export default function PublicJobs() {
                   </span>
                   <span className="result-bottom">
                     <span className={`tag${job.level ? " yes" : ""}`}>
-                      {job.level || job.mode || job.team || "Open role"}
+                      {job.level ||
+                        job.experience ||
+                        job.mode ||
+                        job.family ||
+                        job.team ||
+                        "Open role"}
                     </span>
+                    {cached.has(job.origin?.board ?? job.key.split("-")[0]) && (
+                      <span className="tag attention">Cached</span>
+                    )}
                     {skillCoverage(job, skills) !== undefined && (
                       <span className="public-fit">
                         {skillCoverage(job, skills)}% skills
@@ -872,9 +967,13 @@ export default function PublicJobs() {
                         <Inbox size={15} aria-label="In review" />
                       )
                     )}
-                    {job.posted && (
-                      <small title={dateLabel(job.posted)}>
-                        {age(job.posted)}
+                    {(job.posted || job.firstSeen) && (
+                      <small
+                        title={`${job.posted ? "Posted" : "First seen"} ${dateLabel(job.posted || job.firstSeen!)}${job.verified ? ` / Verified ${age(job.verified)}` : ""}`}
+                      >
+                        {job.posted
+                          ? age(job.posted)
+                          : `Seen ${age(job.firstSeen!)}`}
                       </small>
                     )}
                   </span>
@@ -981,45 +1080,25 @@ export default function PublicJobs() {
         </LocalDialog>
       )}
       {sources && (
-        <LocalDialog title="Job sources" close={() => setSources(false)}>
-          {employers.map((board) => {
-            const feed = feeds.find((item) => item.slug === board.slug);
-            return (
-              <div className="row between" key={board.slug}>
-                <div className="row">
-                  <Logo company={board.name} />
-                  <div>
-                    <strong>{board.name}</strong>
-                    <br />
-                    <small>
-                      {feed
-                        ? `${feed.jobs.length} jobs / ${age(feed.checked)}`
-                        : "Not checked"}
-                    </small>
-                  </div>
-                </div>
-                <span
-                  className={`tag ${unavailable.includes(board.name) ? "attention" : "yes"}`}
-                >
-                  {pending
-                    ? "Checking"
-                    : unavailable.includes(board.name)
-                      ? "Unavailable"
-                      : "Live"}
-                </span>
-              </div>
-            );
-          })}
-          <Button icon={RefreshCw} disabled={pending} onClick={refresh}>
-            Refresh sources
-          </Button>
-        </LocalDialog>
+        <JobSources
+          summary={summary}
+          pending={pending}
+          refresh={refresh}
+          close={() => setSources(false)}
+          choose={(company) => {
+            setSources(false);
+            setView("Jobs");
+            setShowFilters(false);
+            change({ ...defaultFilters, company });
+          }}
+        />
       )}
       {agent.edit && (
         <AgentSettings
+          companyNames={summary.companies}
           agent={agent}
           filters={filters}
-          jobs={live.flatMap((feed) => feed.jobs)}
+          jobs={freshJobs(live)}
           skills={skills}
           applied={applied}
         />

@@ -1,21 +1,36 @@
 import { z } from "zod";
-import { securityTie } from "./eligibility.ts";
-import type { Opening, PublicFeed } from "./public-jobs.ts";
+import { securityTie, techFamilies } from "./eligibility.ts";
+import { visibleJobs, type Opening, type PublicFeed } from "./public-jobs.ts";
 
 export const searchFilters = z.object({
   query: z.string().max(150).default(""),
   location: z.string().max(90).default(""),
   country: z.enum(["India", "Worldwide"]).default("India"),
+  family: z
+    .enum(["All tech", "All roles", ...techFamilies])
+    .default("All tech"),
+  contract: z
+    .enum(["All types", "Full-time", "Part-time", "Contract", "Apprenticeship"])
+    .default("All types"),
   level: z
-    .enum(["All levels", "Early career", "Internship", "Graduate"])
+    .enum([
+      "All levels",
+      "Early career",
+      "Internship",
+      "Graduate",
+      "Experienced",
+      "Senior",
+    ])
     .default("All levels"),
   mode: z
     .enum(["Work mode", "Remote", "Hybrid", "On-site"])
     .default("Work mode"),
   company: z.string().max(100).default("All companies"),
-  sort: z.enum(["Recommended", "Newest", "Company"]).default("Recommended"),
+  sort: z
+    .enum(["Recommended", "Newest", "First seen", "Company"])
+    .default("Recommended"),
   posted: z
-    .enum(["Any time", "24 hours", "3 days", "7 days", "30 days"])
+    .enum(["Any time", "1 hour", "24 hours", "3 days", "7 days", "30 days"])
     .default("Any time"),
 });
 export type SearchFilters = z.infer<typeof searchFilters>;
@@ -47,7 +62,11 @@ const city = (text: string) =>
     .trim()
     .toLowerCase()
     .replaceAll("bengaluru", "bangalore")
-    .replaceAll("gurugram", "gurgaon");
+    .replaceAll("gurugram", "gurgaon")
+    .replaceAll("trivandrum", "thiruvananthapuram")
+    .replaceAll("cochin", "kochi")
+    .replaceAll("mysore", "mysuru")
+    .replaceAll("vizag", "visakhapatnam");
 const alternatives = (text: string) =>
   text
     .toLowerCase()
@@ -73,10 +92,24 @@ export function rankedJobs(
   );
   const today = new Date(now).toISOString().slice(0, 10);
   const hours =
-    filters.posted === "24 hours" ? 24 : parseInt(filters.posted, 10) * 24;
+    parseInt(filters.posted, 10) * (filters.posted.includes("hour") ? 1 : 24);
   const matched = jobs.filter((job) => {
-    if (job.deadline && job.deadline < today) return false;
+    if (job.unconfirmed || (job.deadline && job.deadline < today)) return false;
     if (filters.country === "India" && !job.india) return false;
+    if (
+      filters.family !== "All roles" &&
+      (filters.family === "All tech"
+        ? !job.family
+        : filters.family !== job.family)
+    )
+      return false;
+    if (
+      filters.contract !== "All types" &&
+      (filters.contract === "Apprenticeship"
+        ? !/\bapprentice(?:ship)?s?\b/i.test(job.title)
+        : filters.contract !== job.contract)
+    )
+      return false;
     if (
       place.length &&
       !place.some((value) => city(job.location).includes(value))
@@ -88,7 +121,9 @@ export function rankedJobs(
     if (
       filters.level === "Early career"
         ? !job.level
-        : filters.level !== "All levels" && filters.level !== job.level
+        : filters.level !== "All levels" &&
+          filters.level !== job.level &&
+          filters.level !== job.experience
     )
       return false;
     if (
@@ -114,6 +149,10 @@ export function rankedJobs(
         left.title.localeCompare(right.title)
       );
     const recent = right.posted.localeCompare(left.posted);
+    if (filters.sort === "First seen")
+      return (
+        (right.firstSeen ?? "").localeCompare(left.firstSeen ?? "") || recent
+      );
     if (filters.sort === "Newest") return recent;
     return (
       Number(!!right.level) - Number(!!left.level) ||
@@ -122,6 +161,37 @@ export function rankedJobs(
       securityTie(right.title) - securityTie(left.title)
     );
   });
+}
+
+export function freshJobs(feeds: PublicFeed[], now = Date.now()) {
+  const fresh = feeds.filter(
+    (feed) => feed.status !== "unavailable" && feed.status !== "pending",
+  );
+  return visibleJobs(
+    fresh.map((feed) => ({
+      ...feed,
+      jobs: feed.jobs.filter((job) => {
+        if (feed.status === "partial" && !job.verified) return false;
+        const checked = Date.parse(job.verified ?? feed.checked);
+        return !job.unconfirmed && checked <= now && now - checked < 120000;
+      }),
+    })),
+    now,
+  );
+}
+
+export function matchesRules(
+  job: Opening,
+  rules: AgentRules,
+  skills: string[],
+  now = Date.now(),
+) {
+  if (rules.minimum && (skillCoverage(job, skills) ?? 0) < rules.minimum)
+    return false;
+  const text = `${job.title} ${job.company} ${job.team}`.toLowerCase();
+  if (alternatives(rules.exclude).some((term) => text.includes(term)))
+    return false;
+  return rankedJobs([job], rules, skills, now).length === 1;
 }
 
 export function planReview(
@@ -142,19 +212,11 @@ export function planReview(
     ...applied,
     ...prepared,
   ]);
-  const excluded = alternatives(rules.exclude);
-  const live = feeds
-    .filter((feed) => Math.abs(now - Date.parse(feed.checked)) < 120000)
-    .flatMap((feed) => feed.jobs);
+  const live = freshJobs(feeds, now);
   for (const job of rankedJobs(live, rules, skills, now)) {
     if (prepared.length >= rules.daily || queue.length >= 100) break;
-    if (
-      blocked.has(job.key) ||
-      (skillCoverage(job, skills) ?? 0) < rules.minimum
-    )
+    if (blocked.has(job.key) || !matchesRules(job, rules, skills, now))
       continue;
-    const text = `${job.title} ${job.company} ${job.team}`.toLowerCase();
-    if (excluded.some((term) => text.includes(term))) continue;
     blocked.add(job.key);
     queue.push(job.key);
     prepared.push(job.key);

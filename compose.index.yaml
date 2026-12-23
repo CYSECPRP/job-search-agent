@@ -1,0 +1,57 @@
+name: rolelane-index
+services:
+  index:
+    build:
+      context: .
+      dockerfile: Dockerfile.index
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 90s
+    environment:
+      ROLELANE_INDEX_DIRECTORY: "1"
+      ROLELANE_INDEX_DATABASE_URL: ${ROLELANE_INDEX_DATABASE_URL:-}
+      ROLELANE_INDEX_APPROVED: ${ROLELANE_INDEX_APPROVED:-[]}
+      ROLELANE_INDEX_EVENTS: ${ROLELANE_INDEX_EVENTS:-}
+    volumes:
+      - index-data:/app/.private/index
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,nosuid,nodev,size=128m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 96
+    logging:
+      options: { max-size: 5m, max-file: "2" }
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3011/health').then(response=>process.exit(response.ok?0:1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 4
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      index: { condition: service_healthy }
+    command:
+      [
+        "caddy",
+        "reverse-proxy",
+        "--from",
+        "${ROLELANE_INDEX_HOST:?Set the public index hostname}",
+        "--to",
+        "index:3011",
+      ]
+    ports: ["80:80", "443:443"]
+    volumes:
+      - certificates:/data
+      - caddy-config:/config
+volumes:
+  index-data:
+  certificates:
+  caddy-config:

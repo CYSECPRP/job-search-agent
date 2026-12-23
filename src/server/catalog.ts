@@ -72,14 +72,16 @@ export async function publicText(
   url: string,
   limit: number,
   request: RequestInit = {},
+  inspect?: (response: Response) => void,
 ) {
   const response = await fetch(url, {
     ...request,
     signal: AbortSignal.timeout(12000),
     cache: "no-store",
-    redirect: "error",
+    redirect: request.redirect === "manual" && inspect ? "manual" : "error",
     credentials: "omit",
   });
+  inspect?.(response);
   if (!response.ok || !response.body) {
     const status = [404, 410].includes(response.status)
       ? 410

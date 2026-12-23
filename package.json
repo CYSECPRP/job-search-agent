@@ -11,11 +11,15 @@
     "build": "tsc --noEmit && next build",
     "build:pages": "next build",
     "postbuild:pages": "node src/server/pages.ts",
+    "preview:pages": "node src/server/preview.ts",
     "start": "next start --hostname 127.0.0.1",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.ts",
     "test:browser": "playwright test tests/workspace.spec.ts --workers=1 --reporter=list",
     "test:pages": "node --test tests/pages.browser.ts",
+    "index:directory": "node src/server/employer-directory.ts",
+    "index:once": "node src/worker/public-index.ts",
+    "index:serve": "node src/server/public-feed.ts",
     "worker": "node --env-file-if-exists=.env.local src/worker/index.ts"
   },
   "devDependencies": {
@@ -27,6 +31,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "prettier": "^3.10.3",
+    "sirv": "^3.0.2",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2"
   },

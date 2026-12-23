@@ -10,7 +10,12 @@ import {
 } from "lucide-react";
 import { z } from "zod";
 import { evidenceLines, termsIn } from "../domain/evaluation.ts";
-import { employers, type Opening } from "../domain/public-jobs.ts";
+import {
+  employers,
+  openingSchema,
+  type Opening,
+} from "../domain/public-jobs.ts";
+import { sourceFor, sourceUrl } from "../domain/public-sources.ts";
 import {
   emptyWorkspace,
   followUp,
@@ -78,6 +83,7 @@ const stages = [
 const records = z.array(
   z.object({
     key: z.string().regex(/^[a-z]+-\d+$/),
+    origin: openingSchema.shape.origin,
     company: z.string().max(100),
     title: z.string().max(250),
     date: z.iso.date(),
@@ -94,13 +100,22 @@ function asHistory(item: Application) {
   const board = employers.find(
     (entry) => entry.slug === slug && entry.name === item.company,
   );
+  const source = slug === "index" ? sourceFor(item.origin?.board) : undefined;
+  const destination =
+    source && item.origin && source.name === item.company
+      ? sourceUrl(source, item.origin.id)
+      : undefined;
   const at = `${item.date}T12:00:00.000Z`;
   const job = newJob({
     id: item.key,
     title: item.title,
     company: item.company,
-    source: board ? "Greenhouse" : "Manual",
-    url: board?.url.replaceAll("{id}", id) ?? "",
+    source: board
+      ? "Greenhouse"
+      : destination && source
+        ? source.provider
+        : "Manual",
+    url: board?.url.replaceAll("{id}", id) ?? destination ?? "",
     added: at,
     published: "",
     location: "",
@@ -270,6 +285,7 @@ export function Tracker({
               update([
                 {
                   key: tracking.key,
+                  origin: tracking.origin,
                   company: tracking.company,
                   title: tracking.title,
                   date,

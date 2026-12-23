@@ -62,7 +62,8 @@ const boardPath = /^\/job\/(?:[\w+~-]+\/){0,5}[\w+~-]{1,400}$/;
 const identifier = /^[\w-]{1,100}$/;
 export const pagedBoard = (board: Board) =>
   board.provider === "Workday" || board.provider === "SmartRecruiters";
-export type BoardPage = unknown[] | { rows: unknown[]; next?: number };
+export type BoardPage =
+  unknown[] | { rows: unknown[]; next?: number; partial?: boolean };
 
 export function detectBoard(input: string) {
   if (!URL.canParse(input)) return;
@@ -139,7 +140,9 @@ export async function readVendor(
   board: Board,
   id?: string,
   offset = 0,
+  options: { load?: typeof json; india?: boolean } = {},
 ): Promise<BoardPage> {
+  const read = options.load ?? json;
   const { provider, slug } = boardSchema.parse(board);
   if (!Number.isInteger(offset) || offset < 0 || offset > 50000)
     throw new Problem("Invalid board offset.");
@@ -149,7 +152,7 @@ export async function readVendor(
     const api = `${origin}/wday/cxs/${tenant}/${site}`;
     if (id) {
       if (!boardPath.test(id)) throw new Problem("Invalid Workday job path.");
-      const item = object((await json(api + id)).jobPostingInfo);
+      const item = object((await read(api + id)).jobPostingInfo);
       if (item.isPosted === false || item.canApply === false)
         throw new Problem("Posting is no longer available.", 410);
       return [
@@ -167,7 +170,7 @@ export async function readVendor(
         },
       ];
     }
-    const data = await json(`${api}/jobs`, {
+    const data = await read(`${api}/jobs`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -183,6 +186,9 @@ export async function readVendor(
     const result = page(rows.parse(data.jobPostings), data.total, offset, 20);
     return {
       ...result,
+      partial:
+        result.rows.some((item) => !boardPath.test(value(item.externalPath))) ||
+        (!result.next && Number(data.total) > offset + result.rows.length),
       rows: result.rows.flatMap((item) => {
         const path = value(item.externalPath);
         if (!boardPath.test(path)) return [];
@@ -204,17 +210,29 @@ export async function readVendor(
     throw new Problem("Invalid posting identifier.");
   if (provider === "SmartRecruiters") {
     const base = `https://api.smartrecruiters.com/v1/companies/${slug}/postings`;
-    const data = await json(
-      id ? `${base}/${id}` : `${base}?limit=100&offset=${offset}&status=PUBLIC`,
+    const data = await read(
+      id
+        ? `${base}/${id}`
+        : `${base}?limit=100&offset=${offset}&status=PUBLIC${options.india ? "&country=in" : ""}`,
     );
     const result = id
       ? { rows: [data], next: undefined }
       : page(rows.parse(data.content), data.totalFound, offset, 100);
     return {
       ...result,
+      partial:
+        result.rows.some((item) => !identifier.test(String(item.id ?? ""))) ||
+        (!id &&
+          !result.next &&
+          Number(data.totalFound) > offset + result.rows.length),
       rows: result.rows.flatMap((item) => {
         const key = String(item.id ?? "");
-        if (!identifier.test(key) || item.active === false) return [];
+        if (
+          !identifier.test(key) ||
+          item.active === false ||
+          item.visibility === "INTERNAL"
+        )
+          return [];
         const location = object(item.location);
         const descriptionHtml = Object.values(
           object(object(item.jobAd).sections),
@@ -232,6 +250,8 @@ export async function readVendor(
             location: location.city,
             country: value(location.country).toUpperCase(),
             isRemote: location.remote === true,
+            workplaceType: location.hybrid === true ? "Hybrid" : "",
+            team: value(object(item.department).label),
             employmentType:
               object(item.experienceLevel).id === "internship"
                 ? "Internship"
@@ -244,7 +264,7 @@ export async function readVendor(
     };
   }
   if (provider === "Workable") {
-    const data = await json(
+    const data = await read(
       `https://apply.workable.com/api/v1/widget/accounts/${slug}?details=true`,
     );
     return rows.parse(data.jobs).flatMap((item) => {
@@ -259,7 +279,17 @@ export async function readVendor(
           jobUrl: `https://apply.workable.com/${slug}/j/${code}/`,
           location: item.city,
           country: item.country,
-          isRemote: item.remote,
+          locations: Array.isArray(item.locations)
+            ? item.locations.map((place) => {
+                const location = object(place);
+                return {
+                  name: value(location.city) || value(location.name),
+                  country:
+                    value(location.country) || value(location.countryCode),
+                };
+              })
+            : [],
+          isRemote: item.remote === true || item.telecommuting === true,
           descriptionHtml: [item.description, item.requirements, item.benefits]
             .map(value)
             .join("\n"),
@@ -272,7 +302,7 @@ export async function readVendor(
   if (provider !== "Recruitee")
     throw new Problem("Unrecognized employer connector.");
   const origin = `https://${slug}.recruitee.com`;
-  const data = await json(`${origin}/api/offers/`);
+  const data = await read(`${origin}/api/offers/`);
   return rows.parse(data.offers).flatMap((item) => {
     const code =
       value(item.slug) || value(item.careers_url).match(/\/o\/([\w-]+)/)?.[1];

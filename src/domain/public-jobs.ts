@@ -1,6 +1,19 @@
 import { Parser } from "htmlparser2";
 import { z } from "zod";
-import { earlyCareer, indiaEligibility } from "./eligibility.ts";
+import {
+  earlyCareer,
+  experienceBand,
+  indiaEligibility,
+  techFamily,
+  techFamilies,
+} from "./eligibility.ts";
+import {
+  sourceFor,
+  sourceUrl,
+  registeredSource,
+  registerSource,
+  sourceKey,
+} from "./public-sources.ts";
 import { termsIn } from "./evaluation.ts";
 import { questionFields } from "./application.ts";
 import { listingSchema, Problem, type Question } from "./workspace.ts";
@@ -108,6 +121,10 @@ const sourceJob = z.object({
   first_published: z.string().nullish(),
   updated_at: z.string().nullish(),
   application_deadline: z.string().nullish(),
+  employment: z
+    .union([z.string(), z.object({ type: z.string().optional() })])
+    .optional()
+    .catch(undefined),
   content: z.string().max(200000).nullish(),
   departments: z.array(z.object({ name: z.string() })).optional(),
   questions: z
@@ -122,24 +139,58 @@ const sourceJob = z.object({
     .catch(undefined),
 });
 
-export type Opening = {
+const instant = z.union([z.iso.datetime(), z.literal("")]);
+export const openingSchema = z.strictObject({
+  key: z.string().regex(/^[a-z]+-\d{1,40}$/),
+  company: listingSchema.shape.company.max(100),
+  title: listingSchema.shape.title,
+  location: z.string().max(600),
+  url: listingSchema.shape.applyUrl.unwrap(),
+  posted: instant,
+  updated: instant,
+  deadline: listingSchema.shape.deadline,
+  team: z.string().max(120),
+  mode: z.enum(["Remote", "Hybrid", "On-site", ""]),
+  level: z.enum(["Internship", "Graduate", ""]),
+  india: z.boolean(),
+  skills: z.array(z.string().max(100)).max(300),
+  family: z.enum(techFamilies).optional(),
+  experience: z.enum(["Experienced", "Senior"]).optional(),
+  contract: listingSchema.shape.type.optional(),
+  origin: z
+    .strictObject({
+      board: z.string().max(200),
+      id: z.string().min(1).max(1800),
+    })
+    .optional(),
+  firstSeen: z.iso.datetime().optional(),
+  verified: z.iso.datetime().optional(),
+  unconfirmed: z.boolean().optional(),
+});
+export type Opening = z.infer<typeof openingSchema> & {
   captured?: { description: string; questions: Question[] };
-  key: string;
-  company: string;
-  title: string;
-  location: string;
-  url: string;
-  posted: string;
-  updated: string;
-  deadline: string;
-  team: string;
-  mode: "Remote" | "Hybrid" | "On-site" | "";
-  level: "Internship" | "Graduate" | "";
-  india: boolean;
-  skills: string[];
 };
 
-export type PublicFeed = { slug: string; checked: string; jobs: Opening[] };
+export const feedSchema = z.strictObject({
+  slug: z.string().max(200),
+  registration: registeredSource.optional(),
+  checked: instant,
+  jobs: z.array(openingSchema).max(50000),
+  status: z.enum(["checked", "partial", "unavailable", "pending"]).optional(),
+  attempted: z.iso.datetime().optional(),
+  completed: z.iso.datetime().optional(),
+  continuation: z
+    .strictObject({
+      offset: z.number().int().min(1).max(50000),
+      started: z.iso.datetime(),
+      partial: z.boolean(),
+    })
+    .optional(),
+  next: z.iso.datetime().optional(),
+});
+export type PublicFeed = Omit<z.infer<typeof feedSchema>, "jobs"> & {
+  jobs: Opening[];
+};
 
 function descriptionText(content: string) {
   const parts: string[] = [];
@@ -179,6 +230,14 @@ const date = (value?: string | null) =>
     ? new Date(value).toISOString()
     : "";
 
+export function publicContract(statement: string) {
+  if (/\b(?:contract(?:or|ual)?|temporary|freelance)\b/i.test(statement))
+    return "Contract";
+  if (/\bpart[ _-]?time\b/i.test(statement)) return "Part-time";
+  if (/\bfull[ _-]?time\b/i.test(statement)) return "Full-time";
+  if (/\bintern(?:ship)?\b/i.test(statement)) return "Internship";
+}
+
 function opening(board: Employer, raw: unknown, previous?: Opening) {
   const result = sourceJob.safeParse(raw);
   if (!result.success) return;
@@ -213,12 +272,15 @@ function opening(board: Employer, raw: unknown, previous?: Opening) {
         : "";
   const company = board.name;
   const team = item.departments?.[0]?.name.slice(0, 120) ?? "";
+  const contract = publicContract(
+    `${title} ${typeof item.employment === "string" ? item.employment : (item.employment?.type ?? "")}`,
+  );
   const level = earlyCareer({
     company,
     title,
     location,
     description,
-    type: "Unspecified",
+    type: contract ?? "Unspecified",
     mode: mode || "Unspecified",
     salary: "",
     deadline,
@@ -236,6 +298,9 @@ function opening(board: Employer, raw: unknown, previous?: Opening) {
     mode,
     posted: date(item.first_published),
     level: level ?? "",
+    family: techFamily(title, description, team),
+    contract,
+    experience: !level ? experienceBand(title, description) : undefined,
     india: indiaEligibility(location, description) === "eligible",
     skills: termsIn(
       `${title}\n${team}\n${description.split(/equal opportunity/i)[0]}`,
@@ -302,6 +367,19 @@ export async function publicFeed(
 }
 
 export function validOpening(job: Opening) {
+  if (job.origin) {
+    const source = sourceFor(job.origin.board);
+    return (
+      !!source &&
+      !job.captured &&
+      /^index-\d{1,39}$/.test(job.key) &&
+      !!job.family &&
+      job.india &&
+      job.company === source.name &&
+      !!job.url &&
+      job.url === sourceUrl(source, job.origin.id)
+    );
+  }
   const parts = job.key.match(/^([a-z]+)-(\d+)$/);
   const board = employers.find((item) => item.slug === parts?.[1]);
   return (
@@ -311,6 +389,121 @@ export function validOpening(job: Opening) {
     job.company === board.name &&
     job.url === board.url.replaceAll("{id}", parts[2])
   );
+}
+
+export function trustedFeeds(input: unknown) {
+  const feeds: PublicFeed[] = [];
+  for (const value of z.array(z.unknown()).max(10000).parse(input)) {
+    const result = feedSchema.safeParse(value);
+    if (!result.success) continue;
+    const feed = result.data;
+    if (feed.registration) {
+      const source = feed.registration;
+      if (
+        sourceKey(source) !== feed.slug ||
+        (source.provider === "Greenhouse" &&
+          employers.some((board) => board.slug === source.slug)) ||
+        !registerSource(source)
+      )
+        continue;
+    }
+    if (
+      !sourceFor(feed.slug) &&
+      !employers.some((board) => board.slug === feed.slug)
+    )
+      continue;
+    feeds.push({
+      ...feed,
+      jobs: feed.jobs.filter(
+        (job) =>
+          validOpening(job) &&
+          (job.origin?.board ?? job.key.split("-")[0]) === feed.slug,
+      ),
+    });
+  }
+  return feeds;
+}
+
+export function visibleJobs(feeds: PublicFeed[], now = Date.now()) {
+  const today = new Date(now).toISOString().slice(0, 10);
+  const unique = new Map<string, Opening>();
+  const owners = new Map<string, string>();
+  for (const feed of feeds) {
+    for (const job of feed.jobs) {
+      if (job.unconfirmed || (job.deadline && job.deadline < today)) continue;
+      const key = job.url.includes("?") ? postingLink(job.url) : job.url;
+      const owner = owners.get(key);
+      if (owner && owner !== feed.slug) continue;
+      owners.set(key, feed.slug);
+      unique.set(job.key, job);
+    }
+  }
+  return [...unique.values()];
+}
+
+export function indexOrigin() {
+  if (
+    typeof location !== "undefined" &&
+    location.origin === "http://127.0.0.1:3010"
+  )
+    return "http://127.0.0.1:3011";
+  const configured = process.env.NEXT_PUBLIC_ROLELANE_INDEX;
+  if (!configured || !URL.canParse(configured)) return "";
+  const url = new URL(configured);
+  return url.protocol === "https:" && url.origin === configured
+    ? url.origin
+    : "";
+}
+
+const changePage = z.strictObject({
+  cursor: z.string().regex(/^[a-f0-9-]{36}:\d+$/),
+  reset: z.boolean(),
+  more: z.boolean(),
+  feeds: z.array(z.unknown()).max(60),
+});
+
+export const indexRequest = (signal: AbortSignal): RequestInit => ({
+  signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+  credentials: "omit",
+  referrerPolicy: "no-referrer",
+  redirect: "error",
+  cache: "no-store",
+});
+
+export async function pullIndex(
+  origin: string,
+  prior: PublicFeed[],
+  cursor: string,
+  signal: AbortSignal,
+  onPage?: (feeds: PublicFeed[]) => void,
+) {
+  const feeds = new Map(prior.map((feed) => [feed.slug, feed]));
+  let changed = false;
+  for (let count = 0; count < 250; count++) {
+    const url = new URL("/v1/feeds", origin);
+    if (cursor) url.searchParams.set("after", cursor);
+    const response = await fetch(url.href, indexRequest(signal));
+    if (response.status === 204 && cursor) break;
+    if (!response.ok) throw new Error("Public index unavailable");
+    const page = changePage.parse(await response.json());
+    if (page.cursor === cursor) throw new Error("Index cursor did not advance");
+    if (page.reset) feeds.clear();
+    for (const feed of trustedFeeds(page.feeds)) {
+      const cached = prior.find((item) => item.slug === feed.slug);
+      feeds.set(
+        feed.slug,
+        feed.status === "pending" && cached?.jobs.length
+          ? { ...feed, jobs: cached.jobs }
+          : feed,
+      );
+    }
+    changed = true;
+    cursor = page.cursor;
+    if (!page.more) break;
+    if (count === 249) throw new Error("Index exceeded its page budget");
+    onPage?.([...feeds.values()]);
+  }
+  return { feeds: changed ? [...feeds.values()] : prior, cursor };
 }
 
 export const captureSchema = listingSchema
@@ -368,6 +561,8 @@ export async function captureOpening(input: unknown) {
     posted: "",
     updated: time,
     team: "Imported by you",
+    family: techFamily(title, description),
+    experience: experienceBand(title, description),
     level:
       earlyCareer({
         ...data,
@@ -381,17 +576,50 @@ export async function captureOpening(input: unknown) {
   return job;
 }
 
+export type RoleDetail = {
+  job: Opening;
+  description: string;
+  questions: Question[];
+};
+
 export async function publicDetail(
   job: Opening,
   signal: AbortSignal,
   withQuestions = false,
-) {
+): Promise<RoleDetail | null> {
   if (job.captured && /^manual-\d+$/.test(job.key)) {
     return {
       job,
       description: job.captured.description,
       questions: job.captured.questions,
     };
+  }
+  if (job.origin) {
+    if (!validOpening(job)) return null;
+    const base = indexOrigin();
+    if (!base) throw new Error("Live index unavailable");
+    const response = await fetch(
+      `${base}/v1/jobs/${job.key}`,
+      indexRequest(signal),
+    );
+    if (response.status === 404 || response.status === 410) return null;
+    if (!response.ok) throw new Error("Description unavailable");
+    const data = z
+      .strictObject({
+        job: openingSchema,
+        description: listingSchema.shape.description,
+      })
+      .parse(await response.json());
+    if (
+      !validOpening(data.job) ||
+      data.job.key !== job.key ||
+      data.job.url !== job.url ||
+      data.job.company !== job.company ||
+      data.job.origin?.id !== job.origin.id ||
+      data.job.origin.board !== job.origin.board
+    )
+      return null;
+    return { ...data, questions: [] as Question[] };
   }
   const [slug, id] = job.key.split("-");
   const board = employers.find((item) => item.slug === slug);
@@ -434,5 +662,3 @@ export async function publicDetail(
     .slice(0, 30);
   return { ...entry, questions };
 }
-
-export type RoleDetail = NonNullable<Awaited<ReturnType<typeof publicDetail>>>;

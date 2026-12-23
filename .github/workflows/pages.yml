@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 15
     env:
       NEXT_TELEMETRY_DISABLED: "1"
+      NEXT_PUBLIC_ROLELANE_INDEX: ${{ vars.ROLELANE_INDEX_ORIGIN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -30,7 +31,7 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
-      - run: node --test tests/public-jobs.test.ts
+      - run: node --test tests/public-jobs.test.ts tests/public-index.test.ts
       - run: npm run build:pages
       - run: npx playwright install --with-deps chromium
       - run: npm run test:pages

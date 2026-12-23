@@ -13,8 +13,72 @@ import {
 import { emptyWorkspace, type Board } from "../src/domain/workspace.ts";
 import { parseFeed, portalSchema } from "../src/server/portals.ts";
 import { detectBoard, readVendor } from "../src/server/boards.ts";
+import {
+  directoryRows,
+  reviewedBoards,
+} from "../src/server/employer-directory.ts";
 
 const greenhouse: Board = { provider: "Greenhouse", slug: "example" };
+
+test("directory candidates require canonical public boards and respect retirements", () => {
+  const data = {
+    name: "Example",
+    ats: "lever",
+    careers_url: "https://jobs.lever.co/example",
+    contribution: "example-2026",
+  };
+  const rows = directoryRows(
+    [
+      data,
+      { ...data, retired: true },
+      data,
+      { ...data, careers_url: "https://jobs.lever.co.example.org/other" },
+      { ...data, careers_url: "https://jobs.lever.co/other/post" },
+      {
+        ...data,
+        careers_url: "https://jobs.lever.co/india",
+        countries: ["IN"],
+      },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n"),
+    "lever",
+  );
+  assert.deepEqual(
+    rows.map(({ key, retired, india }) => [key, retired, india]),
+    [
+      ["Lever:example", true, false],
+      ["Lever:india", false, true],
+    ],
+  );
+});
+
+test("only reviewed, active employer identities can join the shared schedule", () => {
+  const key = "Lever:example";
+  const row = {
+    key,
+    name: "Example",
+    retired: false,
+    url: "https://jobs.lever.co/example",
+    attribution: "synthetic",
+    india: false,
+  };
+  const directory = {
+    commit: "test",
+    checked: "",
+    shards: { sample: { sha: "test", rows: [row] } },
+  };
+  const approval = { key, name: row.name, minutes: 35 };
+  assert.deepEqual(reviewedBoards(directory, [approval]), [
+    { provider: "Lever", slug: "example", name: row.name, minutes: 35 },
+  ]);
+  assert.deepEqual(
+    reviewedBoards(directory, [{ ...approval, name: "Another" }]),
+    [],
+  );
+  row.retired = true;
+  assert.deepEqual(reviewedBoards(directory, [approval]), []);
+});
 
 test("declarative feeds retain scoped URLs and distinguish short cards from real descriptions", () => {
   const recipe = {

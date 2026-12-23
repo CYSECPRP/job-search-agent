@@ -8,8 +8,28 @@ import {
   publicPacket,
 } from "../src/domain/public-kit.ts";
 import { sensitive } from "../src/domain/evaluation.ts";
+import { indiaEligibility, techFamily } from "../src/domain/eligibility.ts";
 import { emptyWorkspace } from "../src/domain/workspace.ts";
 import { agentState, planReview, rankedJobs } from "../src/domain/job-agent.ts";
+import {
+  FeedLimit,
+  indexDetail,
+  indexedOpening,
+  readIndexPage,
+} from "../src/server/public-index.ts";
+import {
+  publicSources,
+  sourceFor,
+  sourceKey,
+  sourceUrl,
+} from "../src/domain/public-sources.ts";
+import { parsePosting } from "../src/server/discovery.ts";
+import {
+  initialState,
+  reconcilePage,
+  refreshSources,
+  visibleJobs,
+} from "../src/server/index-state.ts";
 import {
   captureOpening,
   captureSchema,
@@ -17,6 +37,9 @@ import {
   parseOpenings,
   publicDetail,
   publicFeed,
+  pullIndex,
+  trustedFeeds,
+  validOpening,
 } from "../src/domain/public-jobs.ts";
 
 const role = {
@@ -29,6 +52,218 @@ const role = {
   content:
     "&lt;p&gt;Build Python &amp;amp; SQL reports.&lt;/p&gt;<script>hidden text</script>",
 };
+
+test("the employer directory has unique provider identities separate from the extension", () => {
+  const names = new Set(employers.map((item) => String(item.name)));
+  for (const board of publicSources) {
+    assert.equal(sourceFor(sourceKey(board)), board);
+    assert.ok(!names.has(board.name), board.name);
+    names.add(board.name);
+    assert.equal(sourceUrl(board, "../jump"), undefined);
+    if (board.provider !== "Portal")
+      assert.ok(
+        sourceUrl(
+          board,
+          board.provider === "Workday" ? "/job/Pune/Engineer_4123" : "123",
+        ),
+        board.name,
+      );
+  }
+  assert.ok(names.size >= 100);
+});
+
+test("an employer-specific link accepts only the registered host, path and original ID", async (context) => {
+  const board = sourceFor("Greenhouse:harnessinc")!;
+  const link = "https://www.harness.io/company/jobs/apply?gh_jid=123";
+  context.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      jobs: [
+        { ...role, absolute_url: link },
+        { ...role, id: 456, absolute_url: link },
+        {
+          ...role,
+          id: 432,
+          absolute_url:
+            "https://www.harness.io.example.org/company/jobs/apply?gh_jid=432",
+        },
+      ],
+    }),
+  );
+  const page = await readIndexPage(board);
+  assert.deepEqual(
+    page.jobs.map((item) => item.url),
+    [link],
+  );
+  assert.equal(page.partial, true);
+  assert.equal(
+    sourceUrl(sourceFor("Ashby:tekion")!, "abc-123"),
+    "https://jobs.ashbyhq.com/Tekion/abc-123",
+  );
+});
+
+test("India tech discovery is independent of career stage and employer industry", () => {
+  assert.equal(
+    techFamily("Senior HR Associate", "We build software"),
+    undefined,
+  );
+  assert.equal(techFamily("Senior Data Engineer", "", "Banking"), "Data & AI");
+  assert.equal(techFamily("Staff Software Engineer"), "Software");
+  assert.equal(
+    techFamily("Apprentice", "Build software using Python"),
+    "Software",
+  );
+  assert.equal(
+    techFamily("Technical Recruiter", "Hire Python developers"),
+    undefined,
+  );
+  assert.equal(
+    techFamily("Payroll Analyst", "About us: We build software in Python"),
+    undefined,
+  );
+  assert.equal(indiaEligibility("Mysuru", ""), "eligible");
+  assert.equal(indiaEligibility("Remote", "Hiring across India"), "eligible");
+  assert.equal(indiaEligibility("Remote", ""), "unconfirmed");
+  assert.equal(indiaEligibility("Remote", "US only"), "excluded");
+});
+
+test("index IDs survive refresh and public employers do not inherit extension access", () => {
+  const board = sourceFor("SmartRecruiters:Freshworks")!;
+  const posting = parsePosting(board, {
+    id: "932814",
+    title: "Senior Data Engineer",
+    country: "IN",
+    location: "Chennai",
+    descriptionPlain: "Build SQL and Python pipelines for our products.",
+    jobUrl: "https://jobs.smartrecruiters.com/Freshworks/932814",
+  })!;
+  const job = indexedOpening(board, posting)!;
+  assert.equal(job.level, "");
+  assert.equal(
+    job.key,
+    indexedOpening(board, { ...posting, id: "another" })?.key,
+  );
+  assert.equal(validOpening(job), true);
+  assert.equal(
+    validOpening({ ...job, url: job.url + "?redirect=other" }),
+    false,
+  );
+  assert.equal(
+    indexedOpening(board, { ...posting, location: "Remote" }),
+    undefined,
+  );
+  assert.equal(
+    indexedOpening(board, { ...posting, title: "Field Sales Executive" }),
+    undefined,
+  );
+  assert.doesNotMatch(JSON.stringify(job), /pipelines/);
+  const detail = { job, description: posting.description, questions: [] };
+  const profile = {
+    ...emptyWorkspace().profile,
+    confirmed: true,
+    name: "Example Applicant",
+    email: "test@example.org",
+    cv: "Projects\nBuilt SQL and Python reporting tools.",
+  };
+  const draft = applicationDraft(detail, profile);
+  assert.equal(draft.job.source, "SmartRecruiters");
+  assert.throws(
+    () => publicPacket(draft, profile, detail, true, true),
+    /not approved/,
+  );
+});
+
+test("index reader follows India pages, binds details to IDs and respects source limits", async (context) => {
+  const board = sourceFor("SmartRecruiters:Freshworks")!;
+  const row = {
+    id: "72",
+    name: "Staff Software Engineer",
+    location: { city: "Pune", country: "in" },
+  };
+  context.mock.method(globalThis, "fetch", async (path: string) => {
+    const url = new URL(path);
+    assert.equal(url.hostname, "api.smartrecruiters.com");
+    if (url.pathname.endsWith("/72"))
+      return Response.json({
+        ...row,
+        jobAd: {
+          sections: {
+            description: {
+              text: "Build and test software for India with Python.",
+            },
+          },
+        },
+      });
+    assert.equal(url.searchParams.get("country"), "in");
+    if (url.searchParams.get("offset") === "1")
+      return new Response(null, {
+        status: 429,
+        headers: { "Retry-After": "3600" },
+      });
+    return Response.json({ content: [row], totalFound: 2 });
+  });
+  const page = await readIndexPage(board);
+  assert.equal(page.next, 1);
+  assert.equal(
+    page.jobs[0].url,
+    "https://jobs.smartrecruiters.com/Freshworks/72",
+  );
+  assert.match((await indexDetail(board, page.jobs[0]))!.description, /Python/);
+  assert.equal(
+    await indexDetail(board, { ...page.jobs[0], url: "https://example.org" }),
+    null,
+  );
+  await assert.rejects(
+    readIndexPage(board, page.next),
+    (error) => error instanceof FeedLimit && error.after === 3600,
+  );
+});
+
+test("live pages publish independently and incomplete reads cannot erase or re-date jobs", async () => {
+  const fast = sourceFor("SmartRecruiters:Freshworks")!;
+  const slow = sourceFor("Lever:paytm")!;
+  const [job] = parseOpenings(employers[0], { jobs: [role] }).jobs;
+  const order: string[] = [];
+  const release = Promise.withResolvers<void>();
+  await refreshSources(
+    [slow, fast].map((board) => ({ board, state: initialState(board) })),
+    async ({ board }, next) => {
+      order.push(board.name);
+      if (board === fast) release.resolve();
+      else assert.equal(next.feed.status, "unavailable");
+    },
+    async (board) => {
+      if (board === fast) return { jobs: [job] };
+      await release.promise;
+      throw new Error("offline");
+    },
+  );
+  assert.deepEqual(order, [fast.name, slow.name]);
+  const now = Date.parse("2026-06-10T12:00:00Z");
+  const initial = reconcilePage(
+    fast,
+    initialState(fast),
+    { jobs: [job, job] },
+    now,
+  );
+  const next = reconcilePage(
+    fast,
+    initial,
+    { jobs: [], next: 100 },
+    now + 60000,
+  );
+  const failed = reconcilePage(fast, next, new FeedLimit("7200"), now + 120000);
+  assert.equal(failed.offset, 100);
+  assert.equal(failed.feed.next, "2026-06-10T14:02:00.000Z");
+  assert.equal(failed.feed.jobs[0].verified, initial.feed.checked);
+  const partial = reconcilePage(fast, failed, { jobs: [], partial: true });
+  assert.equal(visibleJobs([partial.feed, initial.feed]).length, 1);
+  const recovered = reconcilePage(fast, partial, { jobs: [job] });
+  assert.equal(recovered.feed.jobs[0].firstSeen, initial.feed.checked);
+  const missing = reconcilePage(fast, recovered, { jobs: [] });
+  assert.equal(missing.feed.jobs[0].unconfirmed, true);
+  assert.equal(visibleJobs([missing.feed]).length, 0);
+  assert.equal(reconcilePage(fast, missing, { jobs: [] }).feed.jobs.length, 0);
+});
 
 test("public index keeps distinct listed jobs, not raw descriptions, expired rows or redirected destinations", () => {
   const board = employers[0];
@@ -71,6 +306,112 @@ test("public index keeps distinct listed jobs, not raw descriptions, expired row
     false,
   );
   assert.deepEqual(parseOpenings(board, { jobs: [] }, feed).jobs, []);
+});
+
+test("the board filters all levels and distinguishes posting date, first discovery and verification", () => {
+  const stamp = "2026-06-10T12:00:00.000Z";
+  const now = Date.parse(stamp);
+  const [job] = parseOpenings(employers[0], {
+    jobs: [
+      {
+        ...role,
+        title: "Senior Data Engineer",
+        location: { name: "Mohali" },
+        first_published: stamp,
+      },
+    ],
+  }).jobs;
+  const state = agentState.parse({
+    rules: {
+      enabled: true,
+      level: "Senior",
+      family: "Data & AI",
+      posted: "1 hour",
+    },
+  });
+  assert.equal(rankedJobs([job], state.rules, [], now).length, 1);
+  assert.equal(rankedJobs([job], state.rules, [], now + 3600001).length, 0);
+  assert.equal(
+    rankedJobs([{ ...job, posted: "", firstSeen: stamp }], state.rules, [], now)
+      .length,
+    0,
+  );
+  const feed = { slug: "stripe", checked: stamp, jobs: [job] };
+  assert.deepEqual(planReview(state, [feed], [], [], now).queue, [job.key]);
+  assert.deepEqual(
+    planReview(state, [{ ...feed, status: "unavailable" }], [], [], now).queue,
+    [],
+  );
+  assert.deepEqual(
+    planReview(
+      state,
+      [{ ...feed, jobs: [{ ...job, verified: "2026-06-10T11:00:00.000Z" }] }],
+      [],
+      [],
+      now,
+    ).queue,
+    [],
+  );
+});
+
+test("the public client consumes a paged snapshot then a delta without trusting injected jobs", async (context) => {
+  const feed = parseOpenings(employers[0], { jobs: [role] });
+  const epoch = "00000000-0000-4000-8000-000000000000:";
+  const pages = [
+    { reset: true, feeds: [feed], more: true, cursor: epoch + 1 },
+    {
+      reset: false,
+      feeds: [{ ...feed, slug: "okta" }],
+      more: false,
+      cursor: epoch + 2,
+    },
+    {
+      reset: false,
+      feeds: [{ ...feed, jobs: [] }],
+      more: false,
+      cursor: epoch + 3,
+    },
+  ];
+  context.mock.method(
+    globalThis,
+    "fetch",
+    async (path: string, init: RequestInit) => {
+      assert.equal(init.credentials, "omit");
+      assert.equal(init.redirect, "error");
+      assert.equal(
+        new URL(path).searchParams.get("after"),
+        pages.length === 3 ? null : epoch + (3 - pages.length),
+      );
+      return pages.length
+        ? Response.json(pages.shift())
+        : new Response(null, { status: 204 });
+    },
+  );
+  const base = "https://index.example.org";
+  const signal = AbortSignal.timeout(1000);
+  const first = await pullIndex(base, [], "", signal);
+  assert.deepEqual(
+    first.feeds.map((item) => item.jobs.length),
+    [1, 0],
+  );
+  const next = await pullIndex(base, first.feeds, first.cursor, signal);
+  assert.deepEqual(
+    next.feeds.map((item) => item.jobs.length),
+    [0, 0],
+  );
+  assert.equal(
+    (await pullIndex(base, next.feeds, next.cursor, signal)).feeds,
+    next.feeds,
+  );
+  assert.equal(
+    trustedFeeds([
+      {
+        ...feed,
+        jobs: [{ ...feed.jobs[0], captured: { description: "private" } }],
+      },
+    ]).length,
+    0,
+  );
 });
 
 test("the search agent queues only fresh, eligible, distinct jobs within the daily review limit", () => {

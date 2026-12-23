@@ -315,7 +315,10 @@ export function ReviewStudio({
       </div>
       <nav className="tabs studio-tabs" aria-label="Kit sections">
         {tabs
-          .filter((name) => name !== "Autofill" || !current.captured)
+          .filter(
+            (name) =>
+              name !== "Autofill" || (!current.captured && !current.origin),
+          )
           .map((name) => (
             <button
               type="button"

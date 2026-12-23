@@ -6,6 +6,7 @@ import { chromium, expect } from "@playwright/test";
 import { strFromU8, unzipSync } from "fflate";
 import {
   employers,
+  indexOrigin,
   parseOpenings,
   type PublicFeed,
 } from "../src/domain/public-jobs.ts";
@@ -58,6 +59,29 @@ test("Pages serves real job metadata and keeps search, matching and confirmation
         if (path.startsWith(root + sep)) return route.fulfill({ path });
       }
       if (
+        indexOrigin() &&
+        url.origin === indexOrigin() &&
+        url.pathname === "/v1/feeds"
+      ) {
+        const version =
+          Number(url.searchParams.get("after")?.split(":")[1] ?? 0) + 1;
+        return route.fulfill({
+          headers: { "Access-Control-Allow-Origin": "*" },
+          json: {
+            feeds: [
+              {
+                ...feed,
+                status: live ? "checked" : "unavailable",
+                checked: new Date().toISOString(),
+              },
+            ],
+            reset: version === 1,
+            cursor: `00000000-0000-4000-8000-000000000000:${version}`,
+            more: false,
+          },
+        });
+      }
+      if (
         url.origin === "https://boards-api.greenhouse.io" &&
         ["", "?questions=true"].includes(url.search)
       ) {
@@ -89,7 +113,12 @@ test("Pages serves real job metadata and keeps search, matching and confirmation
       return route.abort();
     });
     await page.goto(base);
-    await expect(page.getByText(/Refresh unavailable: Stripe/)).toBeVisible();
+    if (indexOrigin())
+      await expect(page.locator(".source-status")).toContainText(
+        "Index online",
+      );
+    else
+      await expect(page.getByText(/Refresh unavailable: Stripe/)).toBeVisible();
     await expect(page.locator(".public-description")).toContainText(
       "Develop Python",
     );
@@ -214,6 +243,128 @@ test("Pages serves real job metadata and keeps search, matching and confirmation
         () => !JSON.stringify(localStorage).includes("PRIVATE_TEST"),
       ),
     );
+    assert.deepEqual(unexpected, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a new employer appears without enabling the agent, survives disconnect and disappears on closure", async () => {
+  const root = resolve("out");
+  const base = "http://127.0.0.1:3010/job-search-agent/";
+  const api = "http://127.0.0.1:3011";
+  const registration = {
+    provider: "Lever",
+    slug: "examplelabs",
+    name: "Example Labs",
+  };
+  const slug = "Lever:examplelabs";
+  const posted = new Date().toISOString();
+  const job = {
+    key: "index-4736",
+    origin: { board: slug, id: "senior-8" },
+    title: "Senior Data Engineer",
+    company: registration.name,
+    url: "https://jobs.lever.co/examplelabs/senior-8",
+    location: "Hyderabad, India",
+    family: "Data & AI",
+    experience: "Senior",
+    level: "",
+    contract: "Contract",
+    team: "Platform",
+    updated: "",
+    mode: "Hybrid",
+    deadline: "",
+    india: true,
+    skills: ["SQL"],
+    posted,
+  };
+  let version = 1;
+  const browser = await chromium.launch({
+    channel: process.platform === "win32" ? "msedge" : undefined,
+  });
+  try {
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+    });
+    await page.clock.install();
+    const unexpected: string[] = [];
+    page.on("pageerror", (error) => unexpected.push(error.message));
+    await page.route("**/*", async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (request.method() === "GET" && url.href.startsWith(base)) {
+        const path = decodeURIComponent(
+          url.pathname.slice(new URL(base).pathname.length),
+        );
+        if (path === "openings.json") return route.fulfill({ json: [] });
+        const file = resolve(root, path || "index.html");
+        if (file.startsWith(root + sep)) return route.fulfill({ path: file });
+      }
+      if (request.method() === "GET" && url.origin === api) {
+        const headers = { "Access-Control-Allow-Origin": "*" };
+        if (url.pathname === "/v1/feeds") {
+          if (version === 3) return route.fulfill({ status: 503, headers });
+          return route.fulfill({
+            headers,
+            json: {
+              reset: version === 1,
+              more: false,
+              cursor: `00000000-0000-4000-8000-000000000000:${version}`,
+              feeds: [
+                {
+                  slug,
+                  registration,
+                  checked: posted,
+                  status: "checked",
+                  jobs: version === 2 ? [job] : [],
+                },
+              ],
+            },
+          });
+        }
+        if (url.pathname === `/v1/jobs/${job.key}`)
+          return route.fulfill({
+            headers,
+            json: {
+              job,
+              description:
+                "Implement reliable SQL data pipelines for merchants.",
+            },
+          });
+      }
+      unexpected.push(url.pathname);
+      return route.abort();
+    });
+    await page.goto(base);
+    await expect(page.locator(".source-status")).toContainText("Index online");
+    await expect(page.locator(".job-row")).toHaveCount(0);
+    version = 2;
+    await page.clock.fastForward(15100);
+    await expect(page.locator(".job-row")).toContainText(job.title);
+    await page.locator(".source-status").click();
+    await page.getByLabel("Search employers").fill("Example Labs");
+    await page.locator(".directory-row").click();
+    await expect(page.getByLabel("Company", { exact: true })).toHaveValue(
+      "Example Labs",
+    );
+    await page.locator(".job-select").click();
+    await expect(page.locator(".public-description")).toContainText(
+      "SQL data pipelines",
+    );
+    await expect(
+      page.getByRole("link", { name: "Apply at Example Labs" }),
+    ).toHaveAttribute("href", job.url);
+    await page.getByRole("button", { name: "All results" }).click();
+    version = 3;
+    await page.clock.fastForward(15100);
+    await expect(page.getByText(/Live index unavailable/)).toBeVisible();
+    await expect(page.locator(".job-row")).toContainText("Cached");
+    await expect(page.locator(".job-row")).toHaveCount(1);
+    version = 4;
+    await page.clock.fastForward(15100);
+    await expect(page.locator(".job-row")).toHaveCount(0);
+    await expect(page.locator(".flight-label")).toContainText("Off");
     assert.deepEqual(unexpected, []);
   } finally {
     await browser.close();

@@ -4,6 +4,7 @@ import { evaluate, sensitive, warnings } from "./evaluation.ts";
 import { contactFields, type FormPacket } from "./forms.ts";
 import { applicationText, blocks, unsupported } from "./materials.ts";
 import { captureSchema, validOpening, type RoleDetail } from "./public-jobs.ts";
+import { sourceFor } from "./public-sources.ts";
 import {
   emptyWorkspace,
   newJob,
@@ -32,12 +33,14 @@ export function assessOpening(detail: RoleDetail, profile: Profile) {
     url: item.url,
     location: item.location,
     mode: item.mode || "Unspecified",
-    type: item.level || "Unspecified",
+    type: item.contract ?? (item.level || "Unspecified"),
     description,
     deadline: item.deadline,
     published: item.posted,
     salary: "",
-    source: item.captured ? "Manual" : "Greenhouse",
+    source: item.captured
+      ? "Manual"
+      : (sourceFor(item.origin?.board)?.provider ?? "Greenhouse"),
     added: new Date().toISOString(),
     checked: item.captured ? undefined : new Date().toISOString(),
     questions,
@@ -183,6 +186,8 @@ export function publicPacket(
 ): FormPacket {
   if (!confirmed || !profile.confirmed)
     throw new Problem("Confirm this application and destination first.");
+  if (latest?.job.origin || draft.job.id.startsWith("index-"))
+    throw new Problem("This source is not approved for form assistance.");
   if (draft.job.source !== "Greenhouse" || latest?.job.captured)
     throw new Problem("Manual listings cannot stage form fields.");
   assertCurrent(draft, latest);

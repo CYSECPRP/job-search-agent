@@ -4,9 +4,14 @@ import { strToU8, zipSync } from "fflate";
 import { publicSite } from "../../extension/form.js";
 import {
   employers,
-  publicFeed,
+  indexOrigin,
+  pullIndex,
+  trustedFeeds,
   type PublicFeed,
 } from "../domain/public-jobs.ts";
+import { indexBoards } from "./public-index.ts";
+import { snapshot } from "../worker/public-index.ts";
+import { resumeSnapshot, visibleJobs, type IndexState } from "./index-state.ts";
 
 const output = new URL("../../out/", import.meta.url);
 const base = new URL(publicSite);
@@ -31,20 +36,43 @@ for (const url of assets) {
   await access(new URL(url.pathname.slice(base.pathname.length), output));
 }
 
-const feeds: PublicFeed[] = [];
-for (let start = 0; start < employers.length; start += 3) {
-  const batch = employers.slice(start, start + 3);
-  const results = await Promise.allSettled(
-    batch.map((board) =>
-      publicFeed(board, AbortSignal.timeout(30000), undefined, true),
-    ),
+const origin =
+  process.env.ROLELANE_LOCAL_SNAPSHOT === "1" && !process.env.CI
+    ? "http://127.0.0.1:3011"
+    : indexOrigin();
+if (process.env.NEXT_PUBLIC_ROLELANE_INDEX && !origin)
+  throw new Error(
+    "Use an exact HTTPS public index origin without a trailing slash.",
   );
-  results.forEach((result, index) => {
-    if (result.status === "fulfilled") feeds.push(result.value);
-    else console.warn(`Board unavailable: ${batch[index].name}`);
-  });
+let feeds: PublicFeed[];
+if (origin) {
+  feeds = (await pullIndex(origin, [], "", AbortSignal.timeout(60000))).feeds;
+} else {
+  const previous = new Map<string, IndexState>();
+  try {
+    const response = await fetch(new URL("openings.json", base), {
+      redirect: "error",
+      credentials: "omit",
+      signal: AbortSignal.timeout(12000),
+    });
+    if (response.ok) {
+      for (const feed of trustedFeeds(await response.json()))
+        previous.set(feed.slug, resumeSnapshot(feed));
+    }
+  } catch {
+    console.warn("No previous public snapshot available");
+  }
+  const refreshed = await snapshot(indexBoards, previous);
+  feeds = [...refreshed.values()].map((state) => state.feed);
+  if (
+    !feeds.some(
+      (feed) =>
+        feed.checked && feed.checked !== previous.get(feed.slug)?.feed.checked,
+    )
+  )
+    throw new Error("No fresh employer checks. Keep the previous deployment.");
 }
-const jobs = feeds.flatMap((feed) => feed.jobs);
+const jobs = visibleJobs(feeds);
 if (!jobs.length)
   throw new Error("No verified listings. Keep the previous deployment.");
 await writeFile(new URL("openings.json", output), JSON.stringify(feeds));
@@ -60,6 +88,7 @@ const assistant = zipSync({
   "background.js": await readFile(new URL("background.js", extension)),
 });
 await writeFile(new URL("rolelane-assistant.zip", output), assistant);
+const indiaTech = jobs.filter((job) => job.india && job.family);
 console.log(
-  `Indexed ${jobs.length} openings at ${feeds.length} employers, ${jobs.filter((job) => job.india).length} in India.`,
+  `Indexed ${indiaTech.length} India tech openings at ${new Set(indiaTech.map((job) => job.company)).size} employers. ${feeds.filter((feed) => feed.status === "checked").length} complete, ${feeds.filter((feed) => feed.status === "partial").length} partial, ${feeds.filter((feed) => !feed.checked || feed.status === "unavailable").length} pending or unavailable.`,
 );

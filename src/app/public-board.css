@@ -46,6 +46,106 @@
 .public-dialog.public-wide {
   width: min(760px, calc(100% - 24px));
 }
+.directory-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding-block: 12px;
+  border-block: 1px solid var(--line);
+  gap: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.directory-metrics strong {
+  display: block;
+  font: 750 22px var(--display);
+  color: var(--text);
+}
+.directory-metrics span:first-child strong {
+  color: var(--deep);
+}
+.directory-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(115px, 28%);
+  gap: 10px;
+}
+.directory-search label {
+  position: relative;
+}
+.directory-search svg {
+  position: absolute;
+  top: 50%;
+  left: 11px;
+  transform: translateY(-50%);
+  color: var(--muted);
+}
+.directory-search input.text-input {
+  padding-left: 34px;
+}
+.directory-rows {
+  overflow-y: auto;
+  height: min(43dvh, 430px);
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.directory-row {
+  display: grid;
+  align-items: center;
+  width: 100%;
+  min-height: 64px;
+  padding: 10px 7px;
+  gap: 8px 12px;
+  grid-template-columns: 40px minmax(0, 1fr) auto 76px 16px;
+  text-align: left;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.directory-row small {
+  display: block;
+}
+.directory-row:not(:disabled):hover,
+.directory-row:focus-visible {
+  background: var(--selected);
+}
+.directory-row:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.directory-count {
+  font-size: 13px;
+  text-align: right;
+  color: var(--deep);
+  font-weight: 700;
+}
+@media (max-width: 540px) {
+  .directory-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+  .directory-metrics strong {
+    font-size: 17px;
+  }
+  .directory-row {
+    grid-template-columns: 33px minmax(0, 1fr) auto;
+    gap: 4px 9px;
+    padding-inline: 0;
+  }
+  .directory-row > :nth-child(-n + 2) {
+    grid-row: span 2;
+  }
+  .directory-count {
+    grid-column: 3;
+  }
+  .directory-row > svg {
+    display: none;
+  }
+  .directory-search {
+    gap: 5px;
+  }
+  .directory-search .text-input {
+    font-size: 12px;
+    min-width: 0;
+  }
+}
 .public-dialog summary {
   font-weight: 650;
   color: var(--deep);
@@ -375,11 +475,16 @@
 }
 .public-filters {
   flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
   gap: 9px;
 }
 .public-filters select {
-  width: auto;
-  max-width: 150px;
+  flex: 1 1 106px;
+  width: 116px;
+  min-width: 0;
+  max-width: 172px;
+  text-overflow: ellipsis;
   font-weight: 600;
   font-size: 13px;
   padding: 6px 10px;
@@ -764,6 +869,8 @@
     display: grid;
     order: 3;
     flex-basis: 100%;
+    max-height: 32dvh;
+    overflow-y: auto;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .public-filters select {

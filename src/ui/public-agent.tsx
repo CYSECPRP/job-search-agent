@@ -10,11 +10,7 @@ import {
   type AgentState,
   type SearchFilters,
 } from "../domain/job-agent.ts";
-import {
-  employers,
-  type Opening,
-  type PublicFeed,
-} from "../domain/public-jobs.ts";
+import type { Opening, PublicFeed } from "../domain/public-jobs.ts";
 import { age, Button, Field, IconButton } from "./shared";
 import { LocalDialog } from "./public-tools";
 
@@ -82,7 +78,7 @@ export function useSearchAgent(
   });
   useEffect(() => {
     scan();
-  }, [live, pending, ready, skills, rules.enabled]);
+  }, [pending, ready, skills, rules.enabled]);
 
   const runIfIdle = useEffectEvent(() => {
     if (!pending && document.visibilityState === "visible") refresh();
@@ -165,12 +161,14 @@ export function useSearchAgent(
 export type SearchAgent = ReturnType<typeof useSearchAgent>;
 
 export function AgentSettings({
+  companyNames,
   agent,
   filters,
   jobs,
   skills,
   applied,
 }: {
+  companyNames: string[];
   agent: SearchAgent;
   filters: SearchFilters;
   jobs: Opening[];
@@ -236,6 +234,36 @@ export function AgentSettings({
             onChange={(event) => update({ location: event.target.value })}
           />
         </Field>
+        <Field label="Tech family">
+          <select
+            value={draft.family}
+            onChange={(event) =>
+              update({
+                family: searchFilters.shape.family.parse(event.target.value),
+              })
+            }
+          >
+            {searchFilters.shape.family.unwrap().options.map((item) => (
+              <option key={item}>{item}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Employment type">
+          <select
+            value={draft.contract}
+            onChange={(event) =>
+              update({
+                contract: searchFilters.shape.contract.parse(
+                  event.target.value,
+                ),
+              })
+            }
+          >
+            {searchFilters.shape.contract.unwrap().options.map((item) => (
+              <option key={item}>{item}</option>
+            ))}
+          </select>
+        </Field>
         <Field label="Experience">
           <select
             value={draft.level}
@@ -270,8 +298,8 @@ export function AgentSettings({
             onChange={(event) => update({ company: event.target.value })}
           >
             <option>All companies</option>
-            {employers.map((item) => (
-              <option key={item.slug}>{item.name}</option>
+            {companyNames.map((item) => (
+              <option key={item}>{item}</option>
             ))}
           </select>
         </Field>
