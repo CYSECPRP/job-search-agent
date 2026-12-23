@@ -2,7 +2,9 @@
 
 [Open the public job board](https://cysecprp.github.io/job-search-agent/) to search live employer listings in India or worldwide. Filter internships and new graduate jobs, match skills in your browser, save roles and open the original employer application. **Track** records only applications you confirm. Opening a listing never submits a form.
 
-The public board does not upload resumes. Skills stay in the current tab. Bookmarks, appearance and confirmed application records are stored in the browser, not a cloud account. Avoid shared devices and clear site data to remove local records. Employer information comes from public Greenhouse feeds. Verify current terms and availability with the employer.
+In the browser build, use **Set up agent** to choose target roles, exclusions, location, posting age and a daily review limit. The agent queues fresh matches while the tab is active. **My profile** accepts a resume or an exported Rolelane profile. Confirm the facts, then opt into automatic drafting or select **Prepare kit** on one job. **Add job** accepts a pasted posting, a Career-Ops checklist or AI Job Search results. Review each draft and its evidence before downloading. A kit can include editable Word documents, text, interview prep and Letter TeX source, not a verified compiled PDF.
+
+The public board does not upload resumes. Profiles, drafts, imported descriptions and skills stay in the current tab until you export them or explicitly stage fields for a supported job. Bookmarks, search rules, queue IDs, appearance, helper ID and confirmed application records are stored in the browser, not a cloud account. Avoid shared devices. Clear site data to remove stored records and delete downloaded copies separately. Employer information comes from public Greenhouse feeds. Verify current terms and availability with the employer.
 
 The full private Rolelane workspace also prepares evidence-based drafts and queues them for review. To move a job into it, use **Export job for Rolelane** on a loaded description and open the JSON file under **Workbench > Import jobs**. The local workspace needs no cloud credentials. See [personal hosting and integrations](docs/hosting.md) for the always-on worker, native Letter renderer, Telegram, LinkedIn and browser assistant.
 
@@ -25,6 +27,8 @@ Open the loopback URL printed by Next.js, normally http://127.0.0.1:3000. On Win
 6. Edit and **Save version** before closing. Inspect the rendered PDF and extracted text, review missing terms, and download PDF, DOCX, Markdown, text or LaTeX. Templates target one resume page, up to two CV pages and one letter page. The bundled font covers Latin text; review missing characters or overflows.
 7. **Mark ready** does not submit. For permitted forms, use **Form answers** for a verified browser handoff or upload files manually. The site's Submit button is the final approval. For independently verified email routes the separate Gmail review requires one explicit send. **Record submission** only after checking success. Reconcile uncertain Gmail results before trying again.
 8. Track stages, interview rounds, follow-ups and outcomes. Export calendar reminders, CSV, offline HTML or full workspace JSON. The CSV importer accepts submitted records with `date,company,role,status,notes` and ISO dates. It is not a full backup restore.
+
+**Automation** in the private workspace controls discovery and preparation separately. Set a daily draft limit (zero means no personal cap), change the scan schedule, inspect source failures, or pause both. Only successful automatic drafts count toward this limit, which resets at midnight UTC. Provider and server quotas still apply.
 
 ## Workbench
 

@@ -5,7 +5,12 @@ import {
   preflight,
 } from "../domain/application.ts";
 import { sensitive } from "../domain/evaluation.ts";
-import { formTarget, googleForm, type FormPacket } from "../domain/forms.ts";
+import {
+  contactFields,
+  formTarget,
+  googleForm,
+  type FormPacket,
+} from "../domain/forms.ts";
 import { Problem, type Job, type Workspace } from "../domain/workspace.ts";
 import { sameRole } from "./discovery.ts";
 import { kitPdf, unsupported } from "./kit.ts";
@@ -49,21 +54,7 @@ export async function formPacket(
       "This role already has a submission or unresolved delivery.",
     );
   const profile = workspace.profile;
-  const links = profile.links.split(/[\s,;|]+/);
-  const fields: Record<string, string> = {
-    name: profile.name,
-    firstName: profile.firstName ?? "",
-    lastName: profile.lastName ?? "",
-    portfolio: profile.portfolio ?? "",
-    email: profile.email,
-    phone: profile.phone,
-    location: profile.location,
-    linkedin:
-      links.find((link) =>
-        /^https:\/\/(?:www\.)?linkedin\.com\/in\//i.test(link),
-      ) ?? "",
-    github: links.find((link) => /^https:\/\/github\.com\//i.test(link)) ?? "",
-  };
+  const fields: Record<string, string> = contactFields(profile);
   const answers: NonNullable<FormPacket["answers"]> = [];
   for (const question of kit.docs.questions) {
     const label = question.prompt

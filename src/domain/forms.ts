@@ -1,4 +1,4 @@
-import { Problem, type Job } from "./workspace.ts";
+import { Problem, type Job, type Profile } from "./workspace.ts";
 
 export function googleForm(value: string) {
   if (!URL.canParse(value)) return false;
@@ -84,6 +84,24 @@ export function formTarget(job: Job) {
     /^\/[\w-]+\/[\w-]+(?:\/apply|\/application)?\/?$/.test(url.pathname)
   )
     return target;
+}
+
+export function contactFields(profile: Profile) {
+  const links = profile.links.split(/[\s,;|]+/);
+  return {
+    name: profile.name,
+    firstName: profile.firstName ?? "",
+    lastName: profile.lastName ?? "",
+    portfolio: profile.portfolio ?? "",
+    email: profile.email,
+    phone: profile.phone,
+    location: profile.location,
+    linkedin:
+      links.find((link) =>
+        /^https:\/\/(?:www\.)?linkedin\.com\/in\//i.test(link),
+      ) ?? "",
+    github: links.find((link) => /^https:\/\/github\.com\//i.test(link)) ?? "",
+  };
 }
 
 export type FormPacket = {

@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { emptyWorkspace, newJob } from "../src/domain/workspace.ts";
+import {
+  day,
+  draftBudget,
+  emptyWorkspace,
+  newJob,
+} from "../src/domain/workspace.ts";
 import { claimWork, load, save, asOwner } from "../src/server/store.ts";
 import { prepareNext, runDue } from "../src/server/automation.ts";
 import { queueDraft } from "../src/server/discovery.ts";
@@ -57,6 +62,34 @@ test("a persisted queue runs without a board timer, survives expiry and cannot a
   assert.equal(job.submission, undefined);
   assert.equal(job.automation?.state, "prepared");
   assert.equal(await claimWork(), undefined);
+});
+
+test("a daily draft limit defers work until UTC reset while keeping the review queue intact", async () => {
+  const { payload } = await load("limited", fixture);
+  payload.preferences.dailyDraftLimit = 1;
+  payload.jobs.push({
+    ...structuredClone(payload.jobs[0]),
+    id: "two",
+    company: "Other",
+  });
+  await prepareNext("limited", payload);
+  const budget = draftBudget(payload);
+  assert.equal(budget.used, 1);
+  assert.ok(budget.resume);
+  assert.equal(draftBudget(payload, Date.now() + day).used, 0);
+  assert.equal(await prepareNext("limited", payload), undefined);
+  assert.equal(payload.jobs[1].automation?.state, "queued");
+  assert.equal(payload.jobs[1].kits.length, 0);
+  await save("limited", 0, payload);
+  assert.equal(await claimWork(), undefined);
+  payload.preferences.dailyDraftLimit = 2;
+  await save("limited", 1, payload);
+  await runDue();
+  const next = (await load("limited")).payload;
+  assert.equal(draftBudget(next).used, 2);
+  assert.ok(
+    next.jobs.every((job) => job.stage === "Drafted" && !job.submission),
+  );
 });
 
 test("an imported senior posting is never automatically drafted", async () => {

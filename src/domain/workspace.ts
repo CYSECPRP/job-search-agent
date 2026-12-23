@@ -107,7 +107,10 @@ export const profileSchema = z.object({
         .url({ protocol: /^https$/ })
         .max(250)
         .refine(
-          (value) => !new URL(value).username && !new URL(value).password,
+          (value) =>
+            URL.canParse(value) &&
+            !new URL(value).username &&
+            !new URL(value).password,
         ),
     ])
     .optional(),
@@ -153,6 +156,7 @@ export const preferencesSchema = z.object({
   languages: short.optional(),
   researchBeforeDraft: z.boolean().optional(),
   autoDraft: z.boolean().optional(),
+  dailyDraftLimit: z.number().int().min(0).max(100).optional(),
   readExports: z.boolean().optional(),
   freeAI: z.boolean().optional(),
   rankingProvider: z.enum(["Local Ollama", "Workers AI Free"]).optional(),
@@ -182,6 +186,7 @@ const destination = z
   .url({ protocol: /^https$/ })
   .max(1800)
   .refine((value) => {
+    if (!URL.canParse(value)) return false;
     const url = new URL(value);
     return !url.username && !url.password && !url.port;
   });
@@ -408,6 +413,7 @@ export type Task = TaskInput & {
   completed?: string;
 };
 export type Workspace = {
+  draftUsage?: { date: string; count: number };
   tasks?: Task[];
   rates?: import("./compensation.ts").Rate[];
   templates?: Template[];
@@ -471,6 +477,21 @@ export type Snapshot = {
 };
 export const iso = (time = Date.now()) => new Date(time).toISOString();
 export const day = 86400000;
+export function draftBudget(workspace: Workspace, now = Date.now()) {
+  const date = iso(now).slice(0, 10);
+  const used =
+    workspace.draftUsage?.date === date ? workspace.draftUsage.count : 0;
+  const limit = workspace.preferences.dailyDraftLimit ?? 0;
+  return {
+    date,
+    used,
+    limit,
+    resume:
+      limit && used >= limit
+        ? iso((Math.floor(now / day) + 1) * day)
+        : undefined,
+  };
+}
 export const split = (line: string) =>
   line
     .split(/[,;\n]/)

@@ -2,6 +2,8 @@ import { Parser } from "htmlparser2";
 import { z } from "zod";
 import { earlyCareer, indiaEligibility } from "./eligibility.ts";
 import { termsIn } from "./evaluation.ts";
+import { questionFields } from "./application.ts";
+import { listingSchema, Problem, type Question } from "./workspace.ts";
 
 export const employers = [
   {
@@ -49,6 +51,51 @@ export const employers = [
     name: "Zscaler",
     url: "https://job-boards.greenhouse.io/zscaler/jobs/{id}",
   },
+  {
+    slug: "cloudsek",
+    name: "CloudSEK",
+    url: "https://job-boards.greenhouse.io/cloudsek/jobs/{id}",
+  },
+  {
+    slug: "hackerrank",
+    name: "HackerRank",
+    url: "https://job-boards.greenhouse.io/hackerrank/jobs/{id}",
+  },
+  {
+    slug: "alphasense",
+    name: "AlphaSense",
+    url: "https://job-boards.greenhouse.io/alphasense/jobs/{id}",
+  },
+  {
+    slug: "inmobi",
+    name: "InMobi",
+    url: "https://job-boards.greenhouse.io/inmobi/jobs/{id}",
+  },
+  {
+    slug: "gravitonresearchcapital",
+    name: "Graviton Research Capital",
+    url: "https://job-boards.greenhouse.io/gravitonresearchcapital/jobs/{id}",
+  },
+  {
+    slug: "gleanwork",
+    name: "Glean",
+    url: "https://job-boards.greenhouse.io/gleanwork/jobs/{id}",
+  },
+  {
+    slug: "rockstargames",
+    name: "Rockstar Games",
+    url: "https://job-boards.greenhouse.io/rockstargames/jobs/{id}",
+  },
+  {
+    slug: "datadog",
+    name: "Datadog",
+    url: "https://careers.datadoghq.com/detail/{id}/?gh_jid={id}",
+  },
+  {
+    slug: "druva",
+    name: "Druva",
+    url: "https://www.druva.com/why-druva/explore/careers/jobs/{id}/?gh_jid={id}",
+  },
 ] as const;
 export type Employer = (typeof employers)[number];
 
@@ -63,9 +110,20 @@ const sourceJob = z.object({
   application_deadline: z.string().nullish(),
   content: z.string().max(200000).nullish(),
   departments: z.array(z.object({ name: z.string() })).optional(),
+  questions: z
+    .array(
+      z.object({
+        label: z.string(),
+        required: z.boolean().optional(),
+        fields: z.array(z.object({ type: z.string() })),
+      }),
+    )
+    .optional()
+    .catch(undefined),
 });
 
 export type Opening = {
+  captured?: { description: string; questions: Question[] };
   key: string;
   company: string;
   title: string;
@@ -103,7 +161,10 @@ function descriptionText(content: string) {
   });
   parser.end(
     content.includes("&lt;")
-      ? content.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")
+      ? content
+          .replaceAll("&lt;", "<")
+          .replaceAll("&gt;", ">")
+          .replaceAll("&amp;", "&")
       : content,
   );
   return parts
@@ -240,15 +301,138 @@ export async function publicFeed(
   return parseOpenings(board, await response.json(), prior);
 }
 
-export async function publicDetail(job: Opening, signal: AbortSignal) {
+export function validOpening(job: Opening) {
+  const parts = job.key.match(/^([a-z]+)-(\d+)$/);
+  const board = employers.find((item) => item.slug === parts?.[1]);
+  return (
+    !job.captured &&
+    !!parts &&
+    !!board &&
+    job.company === board.name &&
+    job.url === board.url.replaceAll("{id}", parts[2])
+  );
+}
+
+export const captureSchema = listingSchema
+  .pick({
+    company: true,
+    title: true,
+    location: true,
+    description: true,
+    deadline: true,
+  })
+  .extend({
+    url: listingSchema.shape.applyUrl.unwrap(),
+    prompts: z.string().trim().max(7500).default(""),
+  });
+
+export function postingLink(value: string) {
+  const link = new URL(value);
+  link.hash = "";
+  for (const key of [...link.searchParams.keys()]) {
+    if (/^(?:utm_|gh_src$|trackingId$|ref$|source$)/i.test(key))
+      link.searchParams.delete(key);
+  }
+  link.searchParams.sort();
+  return link.href;
+}
+
+export async function captureOpening(input: unknown) {
+  const data = captureSchema.parse(input);
+  const url = postingLink(data.url);
+  const { title, company, location, description, deadline } = data;
+  const time = new Date().toISOString();
+  if (deadline && deadline < time.slice(0, 10))
+    throw new Problem("This deadline has passed.");
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(url),
+  );
+  const mode = /\bhybrid\b/i.test(location)
+    ? "Hybrid"
+    : /\bremote\b/i.test(location)
+      ? "Remote"
+      : "";
+  const prompts = data.prompts.split(/\r?\n/).filter((line) => line.trim());
+  if (prompts.length > 30 || prompts.some((line) => line.length > 250))
+    throw new Problem("Use up to 30 questions of 250 characters each.");
+  const job: Opening = {
+    key: `manual-${new DataView(digest).getBigUint64(0)}`,
+    captured: { description, questions: questionFields(prompts) },
+    company,
+    title,
+    url: data.url,
+    location,
+    deadline,
+    mode,
+    posted: "",
+    updated: time,
+    team: "Imported by you",
+    level:
+      earlyCareer({
+        ...data,
+        mode: mode || "Unspecified",
+        type: "Unspecified",
+        salary: "",
+      }) ?? "",
+    india: indiaEligibility(location, description) === "eligible",
+    skills: termsIn(`${title}\n${description}`),
+  };
+  return job;
+}
+
+export async function publicDetail(
+  job: Opening,
+  signal: AbortSignal,
+  withQuestions = false,
+) {
+  if (job.captured && /^manual-\d+$/.test(job.key)) {
+    return {
+      job,
+      description: job.captured.description,
+      questions: job.captured.questions,
+    };
+  }
   const [slug, id] = job.key.split("-");
   const board = employers.find((item) => item.slug === slug);
-  if (!board || !/^\d+$/.test(id)) return null;
-  const response = await request(board, `/${id}`, signal);
+  if (!board || !validOpening(job)) return null;
+  const response = await request(
+    board,
+    `/${id}${withQuestions ? "?questions=true" : ""}`,
+    signal,
+  );
   if (response.status === 404 || response.status === 410) return null;
   if (!response.ok) throw new Error("Description unavailable");
-  const entry = opening(board, await response.json());
+  const data = await response.json();
+  const entry = opening(board, data);
   if (!entry || entry.job.key !== job.key || entry.job.url !== job.url)
     return null;
-  return entry;
+  const prompts = withQuestions ? (sourceJob.parse(data).questions ?? []) : [];
+  const questions = prompts
+    .slice(0, 60)
+    .flatMap((item) => {
+      if (
+        !item.fields.some((field) =>
+          ["input_text", "textarea"].includes(field.type),
+        )
+      )
+        return [];
+      const prompt = descriptionText(item.label).trim();
+      if (
+        !prompt ||
+        prompt.length > 250 ||
+        /^(?:first name|last name|full name|e-?mail|phone|location|(?:upload )?(?:resume(?:\s*\/\s*cv)?|cv|cover letter))\s*\*?$/i.test(
+          prompt,
+        )
+      )
+        return [];
+      return questionFields([prompt]).map((field) => ({
+        ...field,
+        required: !!item.required || field.required,
+      }));
+    })
+    .slice(0, 30);
+  return { ...entry, questions };
 }
+
+export type RoleDetail = NonNullable<Awaited<ReturnType<typeof publicDetail>>>;

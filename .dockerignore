@@ -5,6 +5,7 @@
 !next.config.mjs
 !postcss.config.mjs
 !src/**
+!extension/form.js
 !public/**
 !supabase/migrations/*.sql
 !tests/letter.test.ts

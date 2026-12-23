@@ -534,6 +534,46 @@ test("workbench learning plans persist, pause and reopen with no external action
   });
 });
 
+test("automation controls persist a draft budget and pause without sending", async ({
+  page,
+}, info) => {
+  await page.getByTitle("Automation", { exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Application agent" }),
+  ).toBeVisible();
+  const automatic = page.getByLabel("Prepare eligible roles automatically");
+  const limit = page.getByRole("slider", { name: "Daily draft limit" });
+  await automatic.check();
+  await limit.fill("7");
+  await page.getByLabel("Search frequency").selectOption("6");
+  await page.getByRole("button", { name: "Save automation" }).click();
+  await expect(
+    page.getByText("Automation settings saved", { exact: true }),
+  ).toBeVisible();
+  await page.reload();
+  await expect(limit).toHaveValue("7");
+  await expect(page.getByLabel("Search frequency")).toHaveValue("6");
+  await page.screenshot({
+    path: info.outputPath("automation.png"),
+    animations: "disabled",
+  });
+  await page.getByRole("button", { name: "Pause all" }).click();
+  await expect(automatic).not.toBeChecked();
+  await expect(page.getByLabel("Search frequency")).toHaveValue("0");
+  await page.setViewportSize({ width: 360, height: 800 });
+  await expect(
+    page.getByRole("button", { name: "Scan jobs", exact: true }),
+  ).toBeVisible();
+  expect(
+    await page
+      .locator(".control-center")
+      .evaluate((node) => node.scrollWidth - node.clientWidth),
+  ).toBeLessThanOrEqual(1);
+  await page.getByRole("button", { name: /Source health/ }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run search" })).toBeVisible();
+});
+
 test("live jobs and inbox fit desktop and mobile in both themes", async ({
   page,
 }, info) => {

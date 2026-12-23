@@ -1,5 +1,7 @@
 import { access, readdir, readFile, writeFile } from "node:fs/promises";
 import { Parser } from "htmlparser2";
+import { strToU8, zipSync } from "fflate";
+import { publicSite } from "../../extension/form.js";
 import {
   employers,
   publicFeed,
@@ -7,7 +9,7 @@ import {
 } from "../domain/public-jobs.ts";
 
 const output = new URL("../../out/", import.meta.url);
-const base = new URL("https://cysecprp.github.io/job-search-agent/");
+const base = new URL(publicSite);
 const html = await readFile(new URL("index.html", output), "utf8");
 const assets: URL[] = [];
 new Parser({
@@ -46,6 +48,18 @@ const jobs = feeds.flatMap((feed) => feed.jobs);
 if (!jobs.length)
   throw new Error("No verified listings. Keep the previous deployment.");
 await writeFile(new URL("openings.json", output), JSON.stringify(feeds));
+const extension = new URL("../../extension/", import.meta.url);
+const manifest = JSON.parse(
+  await readFile(new URL("manifest.json", extension), "utf8"),
+);
+manifest.externally_connectable.matches = [`${publicSite}*`];
+const assistant = zipSync({
+  "manifest.json": strToU8(JSON.stringify(manifest, null, 2)),
+  "boards.json": strToU8(JSON.stringify(employers)),
+  "form.js": await readFile(new URL("form.js", extension)),
+  "background.js": await readFile(new URL("background.js", extension)),
+});
+await writeFile(new URL("rolelane-assistant.zip", output), assistant);
 console.log(
   `Indexed ${jobs.length} openings at ${feeds.length} employers, ${jobs.filter((job) => job.india).length} in India.`,
 );

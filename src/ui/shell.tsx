@@ -23,6 +23,7 @@ import {
   Sparkles,
   Sun,
   Target,
+  Workflow,
   Wrench,
   X,
   type LucideIcon,
@@ -37,6 +38,7 @@ import { FollowDialogs } from "./follow";
 const links: [View, LucideIcon][] = [
   ["today", ListChecks],
   ["matches", Compass],
+  ["automation", Workflow],
   ["approvals", Inbox],
   ["saved", Bookmark],
   ["tracker", BriefcaseBusiness],
@@ -148,9 +150,9 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
         <nav aria-label="Workspace">
           <h2>Workspace</h2>
-          {links.slice(0, 5).map(link)}
+          {links.slice(0, 6).map(link)}
           <h2>Career tools</h2>
-          {links.slice(5).map(link)}
+          {links.slice(6).map(link)}
         </nav>
         <div className="rail-tail">
           <button

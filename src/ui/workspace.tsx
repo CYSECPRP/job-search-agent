@@ -17,6 +17,7 @@ import {
 import { Board, ScanDialog } from "./board";
 import { Connections } from "./connections";
 import { Workbench } from "./workbench";
+import { AutomationCenter } from "./automation-center";
 import { Interviews, Skills } from "./career";
 import { DocumentsPage, Insights, Today, Tracker } from "./pipeline";
 import { Button, CheckField, Field, Modal, saveBlob, useApp } from "./shared";
@@ -375,6 +376,8 @@ export function WorkspaceView() {
         return jobId ? <Board key={view} /> : <Tracker />;
       case "today":
         return <Today />;
+      case "automation":
+        return <AutomationCenter />;
       case "tools":
         return <Workbench />;
       case "documents":

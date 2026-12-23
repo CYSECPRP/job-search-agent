@@ -1,11 +1,13 @@
-import { fillApplication } from "./form.js";
+import { approvedPublicForm, fillApplication, publicSite } from "./form.js";
 
 const allowed = chrome.runtime
   .getManifest()
   .externally_connectable.matches[0].slice(0, -2);
-const origin = allowed === "http://127.0.0.1" ? `${allowed}:3000` : allowed;
+const pages = `${allowed}/` === publicSite;
+const origin =
+  allowed === "http://127.0.0.1" ? `${allowed}:3000` : new URL(allowed).origin;
 
-async function stage(packet) {
+async function stage(packet, page) {
   if (
     !packet?.fields ||
     !packet.version ||
@@ -15,25 +17,32 @@ async function stage(packet) {
   )
     return false;
   const target = new URL(packet.target);
+  if (pages) {
+    const boards = await (
+      await fetch(chrome.runtime.getURL("boards.json"))
+    ).json();
+    if (!approvedPublicForm(page, packet, boards)) return false;
+  }
   if (
     target.protocol !== "https:" ||
     target.port ||
     target.username ||
     target.password ||
-    !(
-      /^[a-z0-9-]+\.(?:wd\d{1,3}\.myworkdayjobs|recruitee)\.com$/.test(
-        target.hostname,
-      ) ||
-      [
-        "apply.workable.com",
-        "jobs.smartrecruiters.com",
-        "docs.google.com",
-        "boards.greenhouse.io",
-        "job-boards.greenhouse.io",
-        "jobs.lever.co",
-        "jobs.ashbyhq.com",
-      ].includes(target.hostname)
-    )
+    (!pages &&
+      !(
+        /^[a-z0-9-]+\.(?:wd\d{1,3}\.myworkdayjobs|recruitee)\.com$/.test(
+          target.hostname,
+        ) ||
+        [
+          "apply.workable.com",
+          "jobs.smartrecruiters.com",
+          "docs.google.com",
+          "boards.greenhouse.io",
+          "job-boards.greenhouse.io",
+          "jobs.lever.co",
+          "jobs.ashbyhq.com",
+        ].includes(target.hostname)
+      ))
   )
     return false;
   if (
@@ -69,7 +78,7 @@ async function stage(packet) {
 
 chrome.runtime.onMessageExternal.addListener((packet, sender, respond) => {
   if (sender.origin !== origin || sender.frameId !== 0) return false;
-  stage(packet).then(respond, () => respond(false));
+  stage(packet, sender.url).then(respond, () => respond(false));
   return true;
 });
 

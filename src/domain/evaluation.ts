@@ -43,6 +43,9 @@ export const termsIn = (text: string, custom = "") =>
     contains(text, term),
   );
 export const sensitive = (text: string) =>
+  /\b(?:nda|ctc|non[- ]?disclosure|agree(?:ment)?|acknowledge(?:ment)?|declaration|terms and conditions|privacy policy|nda signature|notice duration|expected pay|current pay)\b/i.test(
+    text,
+  ) ||
   /visa|sponsor|authori[sz]|citizen|salary|compensation|relocat|gender|ethnic|\brace\b|disab|veteran|\bage\b|background check|notice period|consent|certify|attest|work permit|criminal|years of|eligible|legally|identity|religion|password|passcode|\botp\b|\bpin\b|account number|aadhaar|passport|\bssn\b|bank|medical|signature|secret|token|date of birth|nationality|marital status/i.test(
     text,
   );

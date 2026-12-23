@@ -25,7 +25,7 @@ import type {
   IntegrationCommand,
   Result,
 } from "../domain/commands.ts";
-import type { Snapshot } from "../domain/workspace.ts";
+import { draftBudget, type Snapshot } from "../domain/workspace.ts";
 
 function SignIn({ auth }: { auth: SupabaseClient }) {
   const [mode, setMode] = useState<"Sign in" | "Create account" | "Email link">(
@@ -385,6 +385,7 @@ export function Session({
           !workspace.sample &&
           workspace.profile.confirmed &&
           autoDraft &&
+          !draftBudget(workspace).resume &&
           workspace.jobs.some(
             (job) =>
               job.automation?.state === "queued" &&

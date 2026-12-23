@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import PDFDocument from "pdfkit";
-import { Document, HeadingLevel, Packer, Paragraph, TextRun } from "docx";
+import { heading, linesOf, wordBytes } from "../domain/word.ts";
 import { extractText, getDocumentProxy } from "unpdf";
 import { unzipSync } from "fflate";
 import mammoth from "mammoth";
@@ -63,17 +63,6 @@ export async function importText(file: File) {
   return cleaned;
 }
 
-const heading = (line: string) =>
-  /^[A-Z][A-Z &/]{2,39}$/.test(line) ||
-  /^(?:professional |technical |work |relevant )?(?:profile|summary|skills|experience|projects|education|certifications|awards|publications|languages|volunteering|achievements|competencies|highlights|research|training|interests|qualifications)\s*:?$/i.test(
-    line,
-  );
-const linesOf = (text: string) =>
-  text
-    .replace(/\r/g, "")
-    .trim()
-    .split("\n")
-    .map((line) => line.trim());
 const normalize = (text: string) => text.normalize("NFKC").replace(/\s+/g, "");
 export const pageLimits: Record<DocumentKind, number> = {
   Resume: 1,
@@ -197,27 +186,7 @@ export async function inspect(
 }
 
 export async function word(text: string) {
-  const children = linesOf(text).map(
-    (line, index) =>
-      new Paragraph({
-        heading: !index
-          ? HeadingLevel.TITLE
-          : heading(line)
-            ? HeadingLevel.HEADING_1
-            : undefined,
-        keepNext: heading(line),
-        spacing: { after: 65 },
-        children: [
-          new TextRun({
-            text: line,
-            size: !index ? 34 : heading(line) ? 24 : 21,
-            bold: !index || heading(line),
-            color: "172525",
-          }),
-        ],
-      }),
-  );
-  return Packer.toBuffer(new Document({ sections: [{ children }] }));
+  return Buffer.from(await wordBytes(text));
 }
 
 export function latex(text: string) {

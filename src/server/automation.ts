@@ -1,6 +1,7 @@
 import { hasApplied, pending } from "../domain/application.ts";
 import {
   addEvent,
+  draftBudget,
   iso,
   Problem,
   type Job,
@@ -27,7 +28,8 @@ export async function prepareNext(
   if (
     workspace.sample ||
     !workspace.profile.confirmed ||
-    !workspace.preferences.autoDraft
+    !workspace.preferences.autoDraft ||
+    draftBudget(workspace).resume
   )
     return;
   const job = workspace.jobs.find(
@@ -127,6 +129,8 @@ export async function prepareNext(
         "Storage full. Export and clear older jobs, then draft again.",
       );
     job.kits.unshift(kit);
+    const budget = draftBudget(workspace);
+    workspace.draftUsage = { date: budget.date, count: budget.used + 1 };
     job.stage = "Drafted";
     job.automation = { state: "prepared" };
     addEvent(

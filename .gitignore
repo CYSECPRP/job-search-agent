@@ -16,6 +16,7 @@ output/
 *.aux
 *.out
 rolelane-private.json
+rolelane-profile-private.json
 *private-kit-*.zip
 rolelane-job-*.json
 rolelane-source.json

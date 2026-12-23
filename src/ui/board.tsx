@@ -60,6 +60,7 @@ import {
   type Tab,
 } from "./shared";
 import { contracts, modeOptions, type Job } from "../domain/workspace.ts";
+import { FlightBand } from "./flight";
 
 const emptyFilters = {
   location: "Location",
@@ -194,83 +195,85 @@ export function Board() {
   return (
     <section className={`board ${jobId && current ? "has-selection" : ""}`}>
       <div className="board-head">
-        <div className="page-title">
-          <div>
-            <h1>
-              {title} <span className="title-count">{ranked.length}</span>
-            </h1>
-            {approvals ? (
-              <p className="muted">
-                {prefs.autoDraft
-                  ? "Automatic preparation"
-                  : "Manual preparation"}{" "}
-                / Individual approval
-              </p>
-            ) : (
-              <button
-                className="scope"
-                onClick={() => open("preferences")}
-                title="Edit search preferences"
-              >
-                {scope.map((part) => (
-                  <span key={part}>{part}</span>
-                ))}
-                <FilePenLine size={13} />
-              </button>
-            )}
-          </div>
-          <div className="actions">
-            {approvals ? (
-              <Button
-                icon={SlidersHorizontal}
-                onClick={() => open("preferences")}
-              >
-                Preferences
-              </Button>
-            ) : manualView ? (
-              <Button icon={ArrowLeft} onClick={() => navigate(view)}>
-                Back to {view}
-              </Button>
-            ) : (
-              <>
-                {view === "matches" && (
-                  <button
-                    className="source-status"
-                    onClick={() => open("scan")}
-                    title="Source health"
-                  >
-                    <span
-                      className={
-                        Object.values(workspace.feeds ?? {}).some(
-                          (feed) => feed.failures,
-                        )
-                          ? "attention"
-                          : workspace.lastScan
-                            ? "healthy"
-                            : ""
-                      }
-                    />
-                    {workspace.lastScan
-                      ? `Scanned ${age(workspace.lastScan).toLowerCase()}`
-                      : `${prefs.boards.length} boards`}
-                  </button>
-                )}
-                <Button icon={Plus} onClick={() => open("add")}>
-                  Add job
-                </Button>
-                <Button
-                  primary
-                  icon={Radar}
-                  loading={busy === "scan"}
-                  disabled={!!busy}
-                  onClick={() => open("scan")}
+        <FlightBand active={view === "matches" || approvals}>
+          <div className="page-title">
+            <div>
+              <h1>
+                {title} <span className="title-count">{ranked.length}</span>
+              </h1>
+              {approvals ? (
+                <p className="muted">
+                  {prefs.autoDraft
+                    ? "Automatic preparation"
+                    : "Manual preparation"}{" "}
+                  / Individual approval
+                </p>
+              ) : (
+                <button
+                  className="scope"
+                  onClick={() => open("preferences")}
+                  title="Edit search preferences"
                 >
-                  Scan jobs
+                  {scope.map((part) => (
+                    <span key={part}>{part}</span>
+                  ))}
+                  <FilePenLine size={13} />
+                </button>
+              )}
+            </div>
+            <div className="actions">
+              {approvals ? (
+                <Button
+                  icon={SlidersHorizontal}
+                  onClick={() => open("preferences")}
+                >
+                  Preferences
                 </Button>
-              </>
-            )}
+              ) : manualView ? (
+                <Button icon={ArrowLeft} onClick={() => navigate(view)}>
+                  Back to {view}
+                </Button>
+              ) : (
+                <>
+                  {view === "matches" && (
+                    <button
+                      className="source-status"
+                      onClick={() => open("scan")}
+                      title="Source health"
+                    >
+                      <span
+                        className={
+                          Object.values(workspace.feeds ?? {}).some(
+                            (feed) => feed.failures,
+                          )
+                            ? "attention"
+                            : workspace.lastScan
+                              ? "healthy"
+                              : ""
+                        }
+                      />
+                      {workspace.lastScan
+                        ? `Scanned ${age(workspace.lastScan).toLowerCase()}`
+                        : `${prefs.boards.length} boards`}
+                    </button>
+                  )}
+                  <Button icon={Plus} onClick={() => open("add")}>
+                    Add job
+                  </Button>
+                  <Button
+                    primary
+                    icon={Radar}
+                    loading={busy === "scan"}
+                    disabled={!!busy}
+                    onClick={() => open("scan")}
+                  >
+                    Scan jobs
+                  </Button>
+                </>
+              )}
+            </div>
           </div>
-        </div>
+        </FlightBand>
         <div className="filters">
           {approvals ? (
             <div className="queue-switch" aria-label="Approval status">

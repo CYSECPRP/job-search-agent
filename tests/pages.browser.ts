@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { chromium, expect } from "@playwright/test";
+import { strFromU8, unzipSync } from "fflate";
 import {
   employers,
   parseOpenings,
@@ -28,6 +29,7 @@ test("Pages serves real job metadata and keeps search, matching and confirmation
     updated_at: "2026-01-02T12:00:00Z",
   };
   const feed = parseOpenings(employers[0], { jobs: [role] });
+  let live = false;
   const browser = await chromium.launch({
     channel: process.platform === "win32" ? "msedge" : undefined,
   });
@@ -55,12 +57,31 @@ test("Pages serves real job metadata and keeps search, matching and confirmation
         const path = resolve(root, name || "index.html");
         if (path.startsWith(root + sep)) return route.fulfill({ path });
       }
-      if (url.origin === "https://boards-api.greenhouse.io" && !url.search) {
+      if (
+        url.origin === "https://boards-api.greenhouse.io" &&
+        ["", "?questions=true"].includes(url.search)
+      ) {
         const headers = { "Access-Control-Allow-Origin": "*" };
+        if (url.pathname.endsWith("/stripe/jobs/98765") && url.search)
+          return route.fulfill({
+            json: {
+              ...role,
+              questions: [
+                { label: "Why this role?", fields: [{ type: "textarea" }] },
+                {
+                  label: "Confirm your agreement to the NDA",
+                  fields: [{ type: "input_text" }],
+                },
+              ],
+            },
+            headers,
+          });
         if (url.pathname.endsWith("/stripe/jobs/98765"))
           return route.fulfill({ json: role, headers });
         if (url.pathname.endsWith("/stripe/jobs"))
-          return route.fulfill({ status: 503, headers });
+          return live
+            ? route.fulfill({ json: { jobs: [role] }, headers })
+            : route.fulfill({ status: 503, headers });
         if (url.pathname.endsWith("/jobs"))
           return route.fulfill({ json: { jobs: [] }, headers });
       }
@@ -82,8 +103,67 @@ test("Pages serves real job metadata and keeps search, matching and confirmation
     await dialog.getByLabel("Skills to match").fill("PRIVATE_TEST Python SQL");
     await dialog.getByRole("button", { name: "Match jobs" }).click();
     await expect(page.getByText(/2 of 2 role keywords matched/)).toBeVisible();
+    await page.getByRole("button", { name: "Set up agent" }).click();
+    await dialog.getByRole("button", { name: "Start agent" }).click();
+    await expect(page.getByTitle("Refresh jobs")).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Review 0" })).toBeVisible();
+    live = true;
+    await page.getByTitle("Refresh jobs").click();
+    await page.getByRole("button", { name: "Review 1" }).click();
+    await page.getByRole("button", { name: "My profile" }).click();
+    await dialog.getByLabel("Full name").fill("PRIVATE_TEST");
+    await dialog
+      .getByLabel("Email", { exact: true })
+      .fill("applicant@example.org");
+    await dialog
+      .getByLabel("Master resume")
+      .fill(
+        "Projects\nBuilt Python applications using SQL for class reporting.",
+      );
+    await dialog.getByLabel(/Prepare drafts automatically/).check();
+    await dialog.getByLabel(/I checked the contact/).check();
+    await dialog.getByRole("button", { name: "Use profile" }).click();
+    await page.getByRole("button", { name: "Review kit" }).click();
+    await expect(dialog.getByLabel("Edit Resume")).toHaveValue(
+      /Software Intern at Stripe/,
+    );
+    await dialog.getByRole("button", { name: "Answers", exact: true }).click();
+    await expect(dialog.getByText(/Personal response required/)).toBeVisible();
+    await expect(dialog.getByRole("textbox")).toHaveCount(1);
+    await dialog
+      .getByRole("button", { name: "Documents", exact: true })
+      .click();
+    const reviewed = dialog.getByLabel(/I reviewed/);
+    await reviewed.check();
+    await dialog
+      .getByLabel("Edit Resume")
+      .fill(
+        "PRIVATE_TEST\nBuilt Python and SQL tools.\nSoftware Intern at Stripe",
+      );
+    await expect(reviewed).not.toBeChecked();
+    await reviewed.check();
+    const download = page.waitForEvent("download", { timeout: 15000 });
+    await dialog.getByRole("button", { name: "Download kit" }).click();
+    const files = unzipSync(await readFile(await (await download).path()));
+    assert.match(strFromU8(files["Resume.txt"]), /Built Python and SQL tools/);
+    assert.match(
+      strFromU8(unzipSync(files["Resume.docx"])["word/document.xml"]),
+      /PRIVATE_TEST/,
+    );
+    assert.ok(files["CV.docx"] && files["Cover-letter.docx"]);
+    await page.keyboard.press("Escape");
+    await page.getByTitle("Pause agent").click();
+    await expect(page.locator(".flight-label")).toContainText("Paused");
     await page.locator(".job-row .bookmark").click();
     await page.setViewportSize({ width: 320, height: 720 });
+    await expect(page.locator(".job-intro h2")).toHaveText(role.title);
+    await page.getByRole("button", { name: "Fit report" }).click();
+    await expect(page.getByText(/weighted coverage/)).toBeVisible();
+    await page.getByRole("button", { name: "Outreach" }).click();
+    await expect(page.getByLabel("Unsent draft")).toHaveValue(
+      /Software Intern at Stripe/,
+    );
+    await page.getByRole("button", { name: "All results" }).click();
     await page.locator(".job-select").click();
     await expect(
       page.getByRole("link", { name: "Apply at Stripe" }),
@@ -96,7 +176,22 @@ test("Pages serves real job metadata and keeps search, matching and confirmation
     await expect(record).toBeDisabled();
     await dialog.getByRole("checkbox").check();
     await record.click();
+    const reminder = page.waitForEvent("download");
+    await dialog.getByTitle("Calendar reminder for Stripe").click();
+    assert.match(
+      await readFile(await (await reminder).path(), "utf8"),
+      /BEGIN:VCALENDAR/,
+    );
     await dialog.getByLabel("Status at Stripe").selectOption("Interview");
+    await expect(dialog.getByTitle("Calendar reminder for Stripe")).toHaveCount(
+      0,
+    );
+    const history = page.waitForEvent("download");
+    await dialog.getByRole("button", { name: "AI Job Search CSV" }).click();
+    assert.match(
+      await readFile(await (await history).path(), "utf8"),
+      /interview/,
+    );
     await page.keyboard.press("Escape");
     await page.reload();
     await expect(

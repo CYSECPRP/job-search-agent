@@ -1,3 +1,15 @@
+export const publicSite = "https://cysecprp.github.io/job-search-agent/";
+
+export function approvedPublicForm(page, packet, boards) {
+  if (!page || !URL.canParse(page) || packet?.pdf) return false;
+  const source = new URL(page);
+  if (source.origin + source.pathname !== publicSite) return false;
+  const match = /^([a-z]+)-(\d+)$/.exec(packet?.version);
+  if (!match) return false;
+  const board = boards.find((item) => item.slug === match[1]);
+  return !!board && board.url.replaceAll("{id}", match[2]) === packet.target;
+}
+
 export function fillApplication(packet) {
   if (
     Date.now() >= packet.expires ||
@@ -43,7 +55,7 @@ export function fillApplication(packet) {
     )
       continue;
     if (
-      /password|passcode|token|sponsor|salary|visa|consent|signature|authori[sz]|secret|personal identif|\botp\b|bank/i.test(
+      /password|passcode|token|sponsor|salary|compensation|visa|consent|signature|authori[sz]|secret|personal identif|\botp\b|bank|aadhaar|passport|disab|ethnic|gender|notice period|medical|certify|attest|citizen|religion|\bnda\b|\bctc\b|agreement|non[- ]?disclosure|privacy policy/i.test(
         answer.prompt,
       )
     )

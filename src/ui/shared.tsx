@@ -46,6 +46,7 @@ import { day, type Job, type Snapshot } from "../domain/workspace.ts";
 
 export const views = {
   matches: "Live jobs",
+  automation: "Automation",
   approvals: "Approval inbox",
   tools: "Workbench",
   today: "Today",

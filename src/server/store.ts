@@ -3,7 +3,12 @@ import { Pool } from "pg";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { Problem, type Kit, type Workspace } from "../domain/workspace.ts";
+import {
+  draftBudget,
+  Problem,
+  type Kit,
+  type Workspace,
+} from "../domain/workspace.ts";
 
 type Run = <Row extends Record<string, unknown>>(
   text: string,
@@ -168,6 +173,7 @@ export async function save(
     throw new Problem(
       "Workspace at capacity. Export and clear old jobs first.",
     );
+  const { resume } = draftBudget(workspace);
   const due =
     workspace.preferences.autoDraft &&
     workspace.profile.confirmed &&
@@ -194,7 +200,15 @@ export async function save(
       lease_until=case when $4 or $7::text is not null then null else lease_until end,
       lease_id=case when $4 or $7::text is not null then null else lease_id end
       where owner=$1 and revision=$2 and ($7::text is null or (lease_id=$7 and lease_until>now())) returning revision`,
-      [owner, revision, payload, reschedule, next, due ?? null, lease ?? null],
+      [
+        owner,
+        revision,
+        payload,
+        reschedule,
+        next,
+        due && resume && due < resume ? resume : (due ?? null),
+        lease ?? null,
+      ],
     );
     if (!saved)
       throw new Problem(

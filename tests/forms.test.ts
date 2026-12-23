@@ -10,6 +10,46 @@ import { formPacket } from "../src/server/handoff.ts";
 import { buildKit } from "../src/server/kit.ts";
 import { digest } from "../src/server/render.ts";
 import { pdf } from "../src/server/documents.ts";
+import { approvedPublicForm, publicSite } from "../extension/form.js";
+import { employers } from "../src/domain/public-jobs.ts";
+
+test("the public helper accepts only the named Rolelane page and the original employer job", () => {
+  const packet = {
+    version: "stripe-42",
+    target: "https://stripe.com/jobs/search?gh_jid=42",
+  };
+  assert.equal(
+    approvedPublicForm(publicSite + "#stripe-42", packet, employers),
+    true,
+  );
+  for (const page of [
+    "https://cysecprp.github.io/other-project/",
+    publicSite + "other/",
+    "http://127.0.0.1:3000/",
+  ]) {
+    assert.equal(approvedPublicForm(page, packet, employers), false);
+  }
+  assert.equal(
+    approvedPublicForm(
+      publicSite,
+      { ...packet, version: "stripe-55" },
+      employers,
+    ),
+    false,
+  );
+  assert.equal(
+    approvedPublicForm(publicSite, { ...packet, pdf: {} }, employers),
+    false,
+  );
+  assert.equal(
+    approvedPublicForm(
+      publicSite,
+      { ...packet, target: packet.target + "&next=other" },
+      employers,
+    ),
+    false,
+  );
+});
 
 test("form handoff binds the latest verified application, skips sensitive answers and does not submit", async () => {
   const workspace = sampleWorkspace();
